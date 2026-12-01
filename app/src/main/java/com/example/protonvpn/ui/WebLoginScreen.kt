@@ -1,28 +1,41 @@
 package com.example.protonvpn.ui
 
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.net.http.SslError
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -56,12 +69,26 @@ import com.example.protonvpn.auth.parseWebSessionResult
  * app's DNS-over-HTTPS. So this screen only loads when the phone's
  * own internet can reach Proton (e.g. while Amin is on his Sanaei
  * VPN). If the page fails to load, the screen says so plainly.
+ *
+ * Failure handling (every way this page used to go silently white):
+ *  - HTTP errors (403/429/5xx) on the main document surface as a
+ *    message + retry instead of a blank page ([onReceivedHttpError]).
+ *  - SSL errors surface as a message; the certificate is never
+ *    blindly accepted on a login page ([onReceivedSslError]).
+ *  - A hung load gets a ~30 s timeout with a message + retry.
+ *  - A page that "finished" but rendered almost no text is treated
+ *    as blank and reported, instead of sitting white forever.
+ *  - The WebView canvas is dark (the app is dark-only), so a loading
+ *    page never flashes white.
+ *  - If the user visibly logged in (left /login) but no session was
+ *    captured, a card offers a manual session re-check.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
     var pageLoading by remember { mutableStateOf(true) }
     var pageError by remember { mutableStateOf<String?>(null) }
+    var showCaptureHelp by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val captured = remember { mutableStateOf(false) }
     val vmRef = rememberUpdatedState(vm)
@@ -89,6 +116,29 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
         }
     }
 
+    // Manual re-check: the user visibly logged in on the page but the
+    // session was not captured (e.g. Proton changed its storage
+    // format). Tries once now and keeps trying briefly.
+    val recheckCapture: () -> Unit = {
+        val view = webViewRef ?: return
+        showCaptureHelp = false
+        var attempts = 0
+        val loop = object : Runnable {
+            override fun run() {
+                if (captured.value) return
+                if (attempts >= 12) {
+                    showCaptureHelp = true
+                    return
+                }
+                attempts++
+                tryCapture(view)
+                view.postDelayed(this, 2500)
+            }
+        }
+        tryCapture(view)
+        view.postDelayed(loop, 2500)
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -96,6 +146,13 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                 navigationIcon = {
                     IconButton(onClick = onClose) {
                         Icon(Icons.Default.Close, contentDescription = "بستن")
+                    }
+                },
+                actions = {
+                    // Reload is always available, not only on error:
+                    // a blank or half-loaded page is fixed by one tap.
+                    IconButton(onClick = { webViewRef?.reload() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "بارگذاری دوباره")
                     }
                 }
             )
@@ -121,16 +178,66 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            // The app is dark-only: a dark canvas while
+                            // the page loads, instead of a white flash.
+                            setBackgroundColor(Color.parseColor("#0C0913"))
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
                                 databaseEnabled = true
                                 javaScriptCanOpenWindowsAutomatically = true
+                                // Proton serves everything over HTTPS, but
+                                // tolerate mixed content the way a browser
+                                // does instead of silently blanking the page.
+                                mixedContentMode =
+                                    WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             }
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance()
                                 .setAcceptThirdPartyCookies(this, true)
                             webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView,
+                                    request: WebResourceRequest
+                                ): Boolean {
+                                    val uri = request.url ?: return false
+                                    val scheme = uri.scheme ?: return false
+                                    if (scheme != "http" && scheme != "https") {
+                                        // mailto:, tel: … — hand it to the
+                                        // system, never to this WebView.
+                                        try {
+                                            view.context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, uri)
+                                            )
+                                        } catch (_: Exception) {
+                                        }
+                                        return true
+                                    }
+                                    val host = uri.host.orEmpty()
+                                    val staysInApp = host == "proton.me" ||
+                                        host.endsWith(".proton.me") ||
+                                        host == "protonmail.com" ||
+                                        host.endsWith(".protonmail.com") ||
+                                        host == "hcaptcha.com" ||
+                                        host.endsWith(".hcaptcha.com")
+                                    if (staysInApp) return false
+                                    // Any other link (help pages, opening
+                                    // the reset flow in a browser…) opens
+                                    // in the phone's browser instead of
+                                    // hijacking this login.
+                                    return try {
+                                        view.context.startActivity(
+                                            Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse(uri.toString())
+                                            )
+                                        )
+                                        true
+                                    } catch (_: Exception) {
+                                        false
+                                    }
+                                }
+
                                 override fun onPageStarted(
                                     view: WebView,
                                     url: String?,
@@ -138,11 +245,44 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                 ) {
                                     pageLoading = true
                                     pageError = null
+                                    showCaptureHelp = false
                                 }
 
                                 override fun onPageFinished(view: WebView, url: String?) {
                                     pageLoading = false
                                     view.postDelayed({ tryCapture(view) }, 1200)
+                                    // Blank-page guard: a page that
+                                    // "finished" but rendered almost no
+                                    // text used to sit white forever. If
+                                    // almost nothing rendered a few
+                                    // seconds after load, say so plainly.
+                                    view.postDelayed({
+                                        if (!captured.value && pageError == null) {
+                                            view.evaluateJavascript(
+                                                "(function(){try{return document.body?document.body.innerText.length:0}catch(e){return -1}})()"
+                                            ) { raw ->
+                                                val len = raw?.trim()?.toIntOrNull() ?: -1
+                                                if (len >= 0 && len < 30 && pageError == null) {
+                                                    pageLoading = false
+                                                    pageError = "صفحه پروتون خالی ماند و فرم ورود نیامد؛ " +
+                                                        "با یک VPN دیگر وصل شو و دوباره تلاش کن."
+                                                }
+                                            }
+                                        }
+                                    }, 5000)
+                                    // If the user visibly left the login
+                                    // page (Proton redirects after a
+                                    // successful login) but no session was
+                                    // captured, the capture itself must
+                                    // have failed — offer a manual re-check.
+                                    val leftLogin = url != null && !url.contains("/login")
+                                    if (leftLogin) {
+                                        view.postDelayed({
+                                            if (!captured.value && pageError == null) {
+                                                showCaptureHelp = true
+                                            }
+                                        }, 10_000)
+                                    }
                                 }
 
                                 override fun onReceivedError(
@@ -157,6 +297,37 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                                 "اول با یک VPN دیگر وصل شو و دوباره تلاش کن."
                                     }
                                 }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView,
+                                    request: WebResourceRequest,
+                                    errorResponse: WebResourceResponse
+                                ) {
+                                    if (request.isForMainFrame) {
+                                        pageLoading = false
+                                        val code = errorResponse.statusCode
+                                        pageError = when (code) {
+                                            403 -> "پروتون صفحه ورود را رد کرد (خطای ۴۰۳)؛ شاید موقتاً مسدود شده‌ای. با یک VPN دیگر وصل شو و دوباره تلاش کن."
+                                            429 -> "تلاش‌های ورود زیاد شده (خطای ۴۲۹)؛ چند دقیقه صبر کن و دوباره تلاش کن."
+                                            in 500..599 -> "سرور پروتون فعلاً خطا می‌دهد (خطای $code)؛ کمی بعد دوباره تلاش کن."
+                                            else -> "صفحه پروتون با خطای $code باز نشد؛ دوباره تلاش کن."
+                                        }
+                                    }
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView,
+                                    handler: SslErrorHandler,
+                                    error: SslError
+                                ) {
+                                    pageLoading = false
+                                    pageError =
+                                        "اتصال امن به پروتون تایید نشد؛ شبکه گواهی را قبول نمی‌کند. " +
+                                            "با یک VPN دیگر وصل شو و دوباره تلاش کن."
+                                    // Never ignore a certificate error on a
+                                    // login page: the load is cancelled.
+                                    handler.cancel()
+                                }
                             }
                             // Fresh browser login every time: drop any
                             // previous web session so a second account
@@ -165,12 +336,25 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                             WebStorage.getInstance().deleteAllData()
                             clearCache(true)
                             loadUrl(WEB_LOGIN_URL)
+                            // Load timeout: a hung page used to spin
+                            // forever. After ~30 s with no finish, say
+                            // so plainly instead of spinning endlessly.
+                            postDelayed({
+                                if (pageLoading) {
+                                    pageLoading = false
+                                    pageError = "صفحه پروتون خیلی طول کشید و باز نشد؛ اینترنت یا VPN را چک کن و دوباره تلاش کن."
+                                }
+                            }, 30_000)
                             // Periodic capture loop (bounded).
                             val self = this
                             var attempts = 0
                             val check = object : Runnable {
                                 override fun run() {
-                                    if (captured.value || attempts >= 40) return
+                                    if (captured.value) return
+                                    if (attempts >= 40) {
+                                        showCaptureHelp = true
+                                        return
+                                    }
                                     attempts++
                                     tryCapture(self)
                                     self.postDelayed(this, 2500)
@@ -190,6 +374,7 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface)
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -202,6 +387,36 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(onClick = { webViewRef?.reload() }) {
                             Text("تلاش دوباره")
+                        }
+                    }
+                }
+                if (showCaptureHelp && pageError == null) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    "به نظر می‌رسد در مرورگر وارد شدی ولی نشست به برنامه نرسید؛ " +
+                                        "شاید پروتون روش ذخیره نشست را عوض کرده باشد.",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row {
+                                    Button(onClick = recheckCapture) {
+                                        Text("بررسی دوباره نشست")
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    OutlinedButton(onClick = { showCaptureHelp = false }) {
+                                        Text("بستن")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
