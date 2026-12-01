@@ -23,6 +23,7 @@ import com.example.protonvpn.data.AppStore
 import com.example.protonvpn.data.SecureStore
 import com.example.protonvpn.data.StoredAccount
 import com.example.protonvpn.data.StoredWgKeys
+import com.example.protonvpn.model.ManualServer
 import com.example.protonvpn.model.ProtonServer
 import com.example.protonvpn.vpn.ProtonVpnService
 import com.example.protonvpn.vpn.VpnState
@@ -85,11 +86,18 @@ data class ProtonUiState(
     // Live transfer speeds (bytes/s) while connected — feeds the ↓/↑
     // stat chips on the main screen. Zero when not connected.
     val rxBps: Long = 0,
-    val txBps: Long = 0
+    val txBps: Long = 0,
+    // Manual servers the user added himself (Servers tab, second
+    // section). Exactly one target is selected at a time: a manual
+    // server OR a Proton server — selecting one clears the other.
+    val manualServers: List<ManualServer> = emptyList(),
+    val selectedManualId: String? = null
 ) {
     val isLoggedIn: Boolean get() = activeAccountId != null && accounts.isNotEmpty()
     val activeAccount: AccountInfo? get() = accounts.firstOrNull { it.id == activeAccountId }
     val selectedServer: ProtonServer? get() = servers.firstOrNull { it.id == selectedServerId }
+    val selectedManualServer: ManualServer?
+        get() = manualServers.firstOrNull { it.id == selectedManualId }
     val filteredServers: List<ProtonServer>
         get() {
             val q = searchQuery.trim()
@@ -152,6 +160,9 @@ class ProtonViewModel(
             val autoSelect = store.autoSelectFlow.first()
             val lastRefresh = store.lastRefreshFlow.first()
             val wasConnected = store.wasConnectedFlow.first()
+            val manualServers = secureStore.getManualServers()
+            val selectedManualId = store.selectedManualIdFlow.first()
+                ?.takeIf { id -> manualServers.any { it.id == id } }
             val accounts = secureStore.getAccounts()
             val activeId = secureStore.getActiveAccountId()
                 ?: accounts.firstOrNull()?.id
@@ -163,9 +174,16 @@ class ProtonViewModel(
             _uiState.update {
                 it.copy(
                     servers = restored,
-                    selectedServerId = selectedId?.takeIf { id ->
-                        restored.any { s -> s.id == id }
+                    selectedServerId = if (selectedManualId != null) {
+                        // Manual target wins: exactly one target selected.
+                        null
+                    } else {
+                        selectedId?.takeIf { id ->
+                            restored.any { s -> s.id == id }
+                        }
                     },
+                    manualServers = manualServers,
+                    selectedManualId = selectedManualId,
                     autoSelect = autoSelect,
                     hasWgConfig = conf != null,
                     wgConfigName = conf?.first,
@@ -632,8 +650,15 @@ class ProtonViewModel(
 
     fun selectServer(id: String, manual: Boolean = true) {
         viewModelScope.launch {
-            _uiState.update { it.copy(selectedServerId = id, autoSelect = if (manual) false else it.autoSelect) }
+            _uiState.update {
+                it.copy(
+                    selectedServerId = id,
+                    selectedManualId = null,
+                    autoSelect = if (manual) false else it.autoSelect
+                )
+            }
             store.saveSelectedId(id)
+            store.saveSelectedManualId(null)
             if (manual) store.saveAutoSelect(false)
         }
     }
@@ -641,8 +666,16 @@ class ProtonViewModel(
     fun toggleAutoSelect(on: Boolean) {
         viewModelScope.launch {
             val best = if (on) bestServer(_uiState.value.servers)?.id else _uiState.value.selectedServerId
-            _uiState.update { it.copy(autoSelect = on, selectedServerId = best ?: it.selectedServerId) }
+            _uiState.update {
+                it.copy(
+                    autoSelect = on,
+                    selectedServerId = best ?: it.selectedServerId,
+                    // Auto-select only applies to the Proton list.
+                    selectedManualId = if (on) null else it.selectedManualId
+                )
+            }
             store.saveAutoSelect(on)
+            if (on) store.saveSelectedManualId(null)
             best?.let { store.saveSelectedId(it) }
         }
     }
@@ -654,6 +687,119 @@ class ProtonViewModel(
 
     fun setStatus(message: String) {
         _uiState.update { it.copy(statusMessage = message) }
+    }
+
+    // ---- Manual servers ------------------------------------------------
+
+    /**
+     * Add a manual WireGuard server. Returns null on success, or a
+     * Persian error message when a field is missing/invalid. The
+     * client private key is generated once here and stored encrypted
+     * with the record — it is never shown anywhere.
+     */
+    fun addManualServer(
+        name: String,
+        endpoint: String,
+        publicKey: String,
+        presharedKey: String
+    ): String? {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return "نام سرور را بنویس"
+        val endpointText = endpoint.trim()
+        val host = endpointText.substringBefore(":").trim()
+        val port = endpointText.substringAfter(":", "").trim().toIntOrNull()
+        if (host.isBlank() || port == null || port !in 1..65535) {
+            return "آدرس سرور درست نیست؛ باید host:port باشد (مثلاً 1.2.3.4:51820)"
+        }
+        val cleanPublicKey = publicKey.trim()
+        if (cleanPublicKey.length < 40) {
+            return "کلید عمومی سرور (PublicKey) درست نیست؛ باید کلید base64 کامل باشد"
+        }
+        val cleanPreshared = presharedKey.trim()
+        if (cleanPreshared.isNotEmpty() && cleanPreshared.length < 40) {
+            return "کلید پیش‌اشتراکی (PresharedKey) درست نیست؛ یا خالی بگذار یا کلید کامل را بده"
+        }
+        val server = ManualServer(
+            id = ManualServer.newId(),
+            name = cleanName,
+            endpointHost = host,
+            endpointPort = port,
+            publicKey = cleanPublicKey,
+            presharedKey = cleanPreshared,
+            clientPrivateKey = generateClientPrivateKey()
+        )
+        val updated = _uiState.value.manualServers + server
+        secureStore.saveManualServers(updated)
+        _uiState.update {
+            it.copy(
+                manualServers = updated,
+                statusMessage = "سرور دستی «$cleanName» اضافه شد"
+            )
+        }
+        return null
+    }
+
+    /** 32 random bytes, clamped like WireGuard keys, base64. */
+    private fun generateClientPrivateKey(): String {
+        val bytes = ByteArray(32)
+        java.security.SecureRandom().nextBytes(bytes)
+        bytes[0] = (bytes[0].toInt() and 0xf8).toByte()
+        bytes[31] = ((bytes[31].toInt() and 0x7f) or 0x40).toByte()
+        return java.util.Base64.getEncoder().encodeToString(bytes)
+    }
+
+    fun removeManualServer(id: String) {
+        val state = _uiState.value
+        if (state.connectionState is VpnState.Connected ||
+            state.connectionState is VpnState.Connecting
+        ) {
+            setStatus("اول اتصال را قطع کن، بعد سرور دستی را حذف کن")
+            return
+        }
+        val updated = state.manualServers.filter { it.id != id }
+        secureStore.saveManualServers(updated)
+        viewModelScope.launch {
+            if (state.selectedManualId == id) store.saveSelectedManualId(null)
+        }
+        _uiState.update {
+            it.copy(
+                manualServers = updated,
+                selectedManualId = if (it.selectedManualId == id) null else it.selectedManualId,
+                statusMessage = "سرور دستی حذف شد"
+            )
+        }
+    }
+
+    fun selectManualServer(id: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    selectedManualId = id,
+                    selectedServerId = null,
+                    autoSelect = false
+                )
+            }
+            store.saveSelectedManualId(id)
+            store.saveSelectedId(null)
+            store.saveAutoSelect(false)
+        }
+    }
+
+    /** .conf for a manual server, from its stored fields + client key. */
+    private fun buildManualConfig(server: ManualServer): String {
+        val sb = StringBuilder()
+        sb.append("[Interface]\n")
+        sb.append("PrivateKey = ${server.clientPrivateKey}\n")
+        sb.append("Address = 10.2.0.2/32\n")
+        sb.append("DNS = 10.2.0.1\n")
+        sb.append("[Peer]\n")
+        sb.append("PublicKey = ${server.publicKey}\n")
+        if (server.presharedKey.isNotBlank()) {
+            sb.append("PresharedKey = ${server.presharedKey}\n")
+        }
+        sb.append("AllowedIPs = 0.0.0.0/0, ::/0\n")
+        sb.append("Endpoint = ${server.endpoint}\n")
+        return sb.toString()
     }
 
     // ---- WireGuard config (manual fallback) ------------------------------
@@ -786,9 +932,11 @@ class ProtonViewModel(
     // ---- Connect / disconnect ------------------------------------------
 
     /**
-     * Main connect flow. If logged in and the server has a WireGuard
-     * public key, the config is generated automatically from the API.
-     * Otherwise the manual .conf (if imported) is used. The tunnel is
+     * Main connect flow. A selected manual server builds its .conf
+     * straight into the tunnel slot (no Proton account needed). For a
+     * Proton server, if logged in and the server has a WireGuard
+     * public key, the config is generated automatically from the API;
+     * otherwise the manual .conf (if imported) is used. The tunnel is
      * only reported connected when it is really UP — never faked.
      */
     fun prepareAndConnect(onNeedPermission: (Intent) -> Unit) {
@@ -798,6 +946,33 @@ class ProtonViewModel(
                 state.connectionState is VpnState.Connected ||
                 state.isPreparingConnection
             ) {
+                return@launch
+            }
+            // Manual server selected? Build its .conf straight into the
+            // same slot the tunnel reads — no Proton account needed.
+            val manual = state.selectedManualServer
+            if (manual != null) {
+                _uiState.update { it.copy(isPreparingConnection = true) }
+                secureStore.putWgConfig(
+                    "manual-${manual.name}.conf",
+                    buildManualConfig(manual)
+                )
+                _uiState.update {
+                    it.copy(
+                        hasWgConfig = true,
+                        wgConfigName = "manual-${manual.name}.conf",
+                        wgEndpoint = manual.endpoint,
+                        autoConfigForAccountId = null,
+                        isPreparingConnection = false,
+                        statusMessage = "کانفیگ سرور دستی «${manual.name}» آماده شد"
+                    )
+                }
+                val prep = VpnService.prepare(app)
+                if (prep != null) {
+                    onNeedPermission(prep)
+                } else {
+                    startConnectService()
+                }
                 return@launch
             }
             val server = state.selectedServer
@@ -845,7 +1020,8 @@ class ProtonViewModel(
     }
 
     fun startConnectService() {
-        val label = _uiState.value.selectedServer?.name
+        val label = _uiState.value.selectedManualServer?.name
+            ?: _uiState.value.selectedServer?.name
             ?: _uiState.value.wgConfigName
             ?: "پروتون"
         ContextCompat.startForegroundService(
