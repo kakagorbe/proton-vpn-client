@@ -327,6 +327,46 @@ class ProtonAuthClient {
             }
         }
 
+    /**
+     * GET /core/v4/users — display name/email of the logged-in user.
+     * Used after a WebView login: the web session carries no username,
+     * only UID + tokens. Route verified live 2026-12-01 (unauthenticated
+     * it answers Code 401 "Invalid access token", not 404). The
+     * response shape is parsed flexibly (User / Users[0], Name / Email)
+     * because it was never observable with a real token here.
+     */
+    suspend fun fetchUsername(session: ProtonSession): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                val text = baseRequest("$CORE_BASE/core/v4/users", session)
+                    .get()
+                    .build()
+                    .let { req -> http.newCall(req).execute().use { it.body?.string().orEmpty() } }
+                val json = try {
+                    JSONObject(text)
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                val code = json.optInt("Code", -1)
+                if (code != 1000) {
+                    return@withContext Result.failure(
+                        IllegalStateException(codeErrorMessage(json))
+                    )
+                }
+                val user = json.optJSONObject("User")
+                    ?: json.optJSONArray("Users")?.optJSONObject(0)
+                val name = user?.optString("Name").orEmpty()
+                    .ifBlank { user?.optString("Email").orEmpty() }
+                if (name.isBlank()) {
+                    Result.failure(IllegalStateException("نام اکانت پیدا نشد"))
+                } else {
+                    Result.success(name)
+                }
+            } catch (e: Exception) {
+                Result.failure(IllegalStateException(connectionErrorMessage(e)))
+            }
+        }
+
     /** DELETE /auth — best effort; local tokens are cleared regardless. */
     suspend fun logout(session: ProtonSession) {
         withContext(Dispatchers.IO) {
