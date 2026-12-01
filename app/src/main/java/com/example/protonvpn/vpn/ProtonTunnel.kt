@@ -57,6 +57,21 @@ object WireGuardTunnelManager {
 
     fun currentLabel(): String? = currentLabel
 
+    /**
+     * Live transfer totals of the running tunnel (received, sent), or
+     * null when there is no tunnel or the backend cannot report them.
+     * Read-only: used only for the ↓/↑ speed chips on the main screen.
+     */
+    fun currentStats(): Pair<Long, Long>? {
+        val tunnel = currentTunnel ?: return null
+        return try {
+            val stats = backend?.getStatistics(tunnel) ?: return null
+            stats.totalRx() to stats.totalTx()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** Bring the tunnel up. Returns failure with the real error — never fakes success. */
     fun connect(context: Context, configText: String, label: String): Result<Unit> {
         return try {
