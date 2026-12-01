@@ -120,6 +120,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.protonvpn.BuildConfig
 import com.example.protonvpn.model.ProtonServer
 import com.example.protonvpn.ui.AccountInfo
 import com.example.protonvpn.ui.ProtonUiState
@@ -1267,6 +1268,18 @@ private fun AccountCard(
     }
 }
 
+/** "1.0.1" -> "۱٫۰٫۱" (Persian digits, for the version line). */
+private fun toPersianDigits(input: String): String {
+    val digits = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
+    return input.map {
+        when {
+            it in '0'..'9' -> digits[it - '0']
+            it == '.' -> '٫'
+            else -> it
+        }
+    }.joinToString("")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
@@ -1324,7 +1337,10 @@ fun AboutScreen(onBack: () -> Unit) {
             Spacer(modifier = Modifier.height(16.dp))
             Text("پروتون VPN", fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Text(
-                "نسخه ۱٫۰٫۰ • فقط پروتون",
+                // Real version from the build (1.0.1, 1.0.2, …) — never a
+                // hardcoded string, so the About screen proves which
+                // build is actually installed.
+                "نسخه ${toPersianDigits(BuildConfig.VERSION_NAME)} • فقط پروتون",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
