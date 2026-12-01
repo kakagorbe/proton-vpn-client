@@ -1,3 +1,4 @@
+import java.util.Base64
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -11,7 +12,7 @@ plugins {
 // passwords android/android — this is NOT the release key.
 if (file("app/debug.keystore.b64").exists()) {
     file("app/debug.keystore").writeBytes(
-        java.util.Base64.getDecoder().decode(
+        Base64.getDecoder().decode(
             file("app/debug.keystore.b64").readText().trim()
         )
     )
