@@ -15,6 +15,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -25,6 +26,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +53,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
@@ -101,8 +104,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -119,6 +127,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.protonvpn.BuildConfig
+import com.example.protonvpn.model.ManualServer
 import com.example.protonvpn.model.ProtonServer
 import com.example.protonvpn.ui.AccountInfo
 import com.example.protonvpn.ui.ProtonUiState
@@ -172,14 +181,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab { Servers, Accounts }
+private enum class Tab { Connection, Servers, Accounts }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var tab by rememberSaveable { mutableStateOf(Tab.Servers) }
+    var tab by rememberSaveable { mutableStateOf(Tab.Connection) }
     var pendingConnect by remember { mutableStateOf(false) }
     var showPasteDialog by rememberSaveable { mutableStateOf(false) }
     var pasteText by rememberSaveable { mutableStateOf("") }
@@ -231,6 +240,12 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
+                    selected = tab == Tab.Connection,
+                    onClick = { tab = Tab.Connection },
+                    icon = { Icon(Icons.Default.PowerSettingsNew, contentDescription = null) },
+                    label = { Text("اتصال") }
+                )
+                NavigationBarItem(
                     selected = tab == Tab.Servers,
                     onClick = { tab = Tab.Servers },
                     icon = { Icon(Icons.Default.Public, contentDescription = null) },
@@ -240,7 +255,7 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
                     selected = tab == Tab.Accounts,
                     onClick = { tab = Tab.Accounts },
                     icon = { Icon(Icons.Default.AccountCircle, contentDescription = null) },
-                    label = { Text("اکانت‌ها") }
+                    label = { Text("اکانت") }
                 )
             }
         }
@@ -264,6 +279,12 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
             modifier = Modifier.padding(padding)
         ) { currentTab ->
             when (currentTab) {
+                Tab.Connection -> ConnectionTab(
+                    vm = vm,
+                    state = state,
+                    onConnectTapped = ::onConnectTapped,
+                    onOpenAbout = onOpenAbout
+                )
                 Tab.Servers -> ServersTab(
                     vm = vm,
                     state = state,
@@ -271,9 +292,7 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
                     showHelp = showHelp,
                     onToggleHelp = { showHelp = !showHelp },
                     onPickFile = { confPicker.launch(arrayOf("*/*")) },
-                    onPaste = { showPasteDialog = true },
-                    onConnectTapped = ::onConnectTapped,
-                    onOpenAbout = onOpenAbout
+                    onPaste = { showPasteDialog = true }
                 )
                 Tab.Accounts -> AccountsTab(
                     vm = vm,
@@ -313,7 +332,38 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
 }
 
 // ---------------------------------------------------------------------
-// Servers tab — clean: status + connect + update-servers + list only.
+// Connection tab — brand head + hero with the rotating-arcs connect
+// button (circle sample 4 «قوس‌های چرخان») + stat chips.
+// ---------------------------------------------------------------------
+
+@Composable
+private fun ConnectionTab(
+    vm: ProtonViewModel,
+    state: ProtonUiState,
+    onConnectTapped: () -> Unit,
+    onOpenAbout: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Spacer(modifier = Modifier.height(4.dp))
+        AppHeadRow(onOpenAbout = onOpenAbout)
+        LuxuryHero(
+            state = state,
+            onConnectTapped = onConnectTapped,
+            onDisconnect = { vm.disconnect() }
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+// ---------------------------------------------------------------------
+// Servers tab — account servers + manual servers. The connect hero
+// lives on the Connection tab now.
 // ---------------------------------------------------------------------
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -325,10 +375,10 @@ private fun ServersTab(
     showHelp: Boolean,
     onToggleHelp: () -> Unit,
     onPickFile: () -> Unit,
-    onPaste: () -> Unit,
-    onConnectTapped: () -> Unit,
-    onOpenAbout: () -> Unit
+    onPaste: () -> Unit
 ) {
+    var showAddManualDialog by rememberSaveable { mutableStateOf(false) }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -338,17 +388,13 @@ private fun ServersTab(
     ) {
         item { Spacer(modifier = Modifier.height(4.dp)) }
 
-        // ---- App head: brand + About (sample 3) ----
+        // ---- Sub-section (a): account servers ----
         item {
-            AppHeadRow(onOpenAbout = onOpenAbout)
-        }
-
-        // ---- Hero + big circular connect button + stat chips (sample 3) ----
-        item {
-            LuxuryHero(
-                state = state,
-                onConnectTapped = onConnectTapped,
-                onDisconnect = { vm.disconnect() }
+            Text(
+                "سرورهای اکانت",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFF9A8FC7)
             )
         }
 
@@ -490,6 +536,16 @@ private fun ServersTab(
             }
         }
 
+        // ---- Manual servers (user-added WireGuard peers) ----
+        item {
+            ManualServersSection(
+                state = state,
+                onAdd = { showAddManualDialog = true },
+                onSelect = { vm.selectManualServer(it) },
+                onDelete = { vm.removeManualServer(it) }
+            )
+        }
+
         // ---- Manual .conf — small optional fallback, not the main flow ----
         item {
             WgConfigCard(
@@ -514,6 +570,15 @@ private fun ServersTab(
             )
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    if (showAddManualDialog) {
+        AddManualServerDialog(
+            onDismiss = { showAddManualDialog = false },
+            onConfirm = { name, endpoint, publicKey, presharedKey ->
+                vm.addManualServer(name, endpoint, publicKey, presharedKey)
+            }
+        )
     }
 }
 
@@ -632,6 +697,30 @@ private fun LuxuryHero(
         label = "pulseAlpha"
     )
 
+    // Circle sample 4 «قوس‌های چرخان»: two dashed arcs rotating in
+    // opposite directions around the button — purple when
+    // disconnected, green when connected.
+    val arcs = rememberInfiniteTransition(label = "rotatingArcs")
+    val arcCw by arcs.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(6000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "arcCw"
+    )
+    val arcCcw by arcs.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(9000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "arcCcw"
+    )
+    val arcColor = if (connected) Color(0xFF1FD68F) else Color(0xFFA78BFF)
+
     val buttonLabel = when {
         connected -> "قطع اتصال"
         connecting || state.isPreparingConnection -> "در حال اتصال"
@@ -713,6 +802,39 @@ private fun LuxuryHero(
                         )
                     )
             )
+            // ---- Rotating dashed arcs (circle sample 4) ----
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val outerStroke = Stroke(
+                    width = 3.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(26f, 18f), 0f)
+                )
+                val innerStroke = Stroke(
+                    width = 2.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 16f), 0f)
+                )
+                rotate(arcCw) {
+                    drawArc(
+                        color = arcColor,
+                        startAngle = -90f,
+                        sweepAngle = 250f,
+                        useCenter = false,
+                        style = outerStroke,
+                        size = Size(size.width, size.height)
+                    )
+                }
+                rotate(arcCcw) {
+                    val inset = 18.dp.toPx()
+                    drawArc(
+                        color = arcColor.copy(alpha = 0.45f),
+                        startAngle = -90f,
+                        sweepAngle = 210f,
+                        useCenter = false,
+                        style = innerStroke,
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - inset * 2, size.height - inset * 2)
+                    )
+                }
+            }
             if (connecting) {
                 Box(
                     modifier = Modifier
@@ -777,9 +899,11 @@ private fun LuxuryHero(
 
         if (!connected && !connecting) {
             Spacer(modifier = Modifier.height(8.dp))
+            val manualName = state.selectedManualServer?.name
             Text(
                 text = when {
-                    !state.isLoggedIn -> "برای اتصال اول از تب «اکانت‌ها» وارد شو"
+                    manualName != null -> "با زدن دکمه، به سرور دستی «$manualName» وصل می‌شوی"
+                    !state.isLoggedIn -> "برای اتصال اول از تب «اکانت» وارد شو"
                     !state.hasWgConfig -> "با زدن دکمه، کانفیگ خودکار ساخته می‌شود"
                     state.selectedServer == null -> "اول یک سرور از لیست انتخاب کن"
                     else -> "با زدن دکمه، تونل واقعی WireGuard ساخته می‌شود"
@@ -1134,6 +1258,190 @@ fun ServerRow(
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// Manual servers — the second sub-section of the Servers tab.
+// ---------------------------------------------------------------------
+
+@Composable
+private fun ManualServersSection(
+    state: ProtonUiState,
+    onAdd: () -> Unit,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "سرورهای دستی",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFF9A8FC7),
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "${state.manualServers.size} سرور",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedButton(onClick = onAdd, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Add, contentDescription = null)
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("افزودن سرور دستی")
+        }
+        if (state.manualServers.isEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "هنوز سرور دستی اضافه نکردی؛ سرور WireGuard خودت را اینجا اضافه کن.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.manualServers.forEach { srv ->
+                    ManualServerRow(
+                        server = srv,
+                        isSelected = state.selectedManualId == srv.id,
+                        onClick = { onSelect(srv.id) },
+                        onDelete = { onDelete(srv.id) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualServerRow(
+    server: ManualServer,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onDelete: () -> Unit
+) {
+    // Same row style as the account servers: faint white fill, purple
+    // border + tint when selected.
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) Color(0xFF6D4AFF).copy(alpha = 0.14f)
+        else Color.White.copy(alpha = 0.03f),
+        animationSpec = tween(300),
+        label = "manualRowColor"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) Color(0xFFA78BFF).copy(alpha = 0.55f)
+        else Color.White.copy(alpha = 0.05f),
+        animationSpec = tween(300),
+        label = "manualRowBorder"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Default.VpnKey,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(server.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text(
+                server.endpoint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Default.Delete, contentDescription = "حذف سرور دستی")
+        }
+    }
+}
+
+@Composable
+private fun AddManualServerDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String, String) -> String?
+) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var endpoint by rememberSaveable { mutableStateOf("") }
+    var publicKey by rememberSaveable { mutableStateOf("") }
+    var presharedKey by rememberSaveable { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("افزودن سرور دستی") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("نام سرور (مثلاً سرور خودم)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = { Text("آدرس سرور (host:port)") },
+                    placeholder = { Text("1.2.3.4:51820") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = publicKey,
+                    onValueChange = { publicKey = it },
+                    label = { Text("کلید عمومی سرور (PublicKey)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = presharedKey,
+                    onValueChange = { presharedKey = it },
+                    label = { Text("کلید پیش‌اشتراکی (اختیاری)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (error != null) {
+                    Text(
+                        error ?: "",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Text(
+                    "کلید خصوصی خودت خودکار ساخته و رمزگذاری‌شده ذخیره می‌شود؛ نیازی نیست چیزی وارد کنی.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val err = onConfirm(name, endpoint, publicKey, presharedKey)
+                if (err == null) {
+                    onDismiss()
+                } else {
+                    error = err
+                }
+            }) { Text("افزودن") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("انصراف") }
+        }
+    )
+}
+
 // ---------------------------------------------------------------------
 // Accounts tab — login, logout, account info, two-account switching.
 // Nothing about servers or connect lives here.
