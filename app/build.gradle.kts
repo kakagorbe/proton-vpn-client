@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.protonvpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -35,6 +35,9 @@ android {
 
     buildFeatures {
         compose = true
+        // BuildConfig.VERSION_NAME is shown on the About screen, so the
+        // installed app visibly proves which version it is.
+        buildConfig = true
     }
 }
 
