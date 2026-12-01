@@ -27,12 +27,15 @@ import com.example.protonvpn.model.ProtonServer
 import com.example.protonvpn.vpn.ProtonVpnService
 import com.example.protonvpn.vpn.VpnState
 import com.example.protonvpn.vpn.VpnStateHolder
+import com.example.protonvpn.vpn.WireGuardTunnelManager
 import com.example.protonvpn.vpn.WgParseResult
 import com.example.protonvpn.vpn.WireGuardAutoConfig
 import com.example.protonvpn.vpn.parseWireGuardConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -78,7 +81,11 @@ data class ProtonUiState(
     val isLoggingIn: Boolean = false,
     val loginError: String? = null,
     val needs2fa: Boolean = false,
-    val isPreparingConnection: Boolean = false
+    val isPreparingConnection: Boolean = false,
+    // Live transfer speeds (bytes/s) while connected — feeds the ↓/↑
+    // stat chips on the main screen. Zero when not connected.
+    val rxBps: Long = 0,
+    val txBps: Long = 0
 ) {
     val isLoggedIn: Boolean get() = activeAccountId != null && accounts.isNotEmpty()
     val activeAccount: AccountInfo? get() = accounts.firstOrNull { it.id == activeAccountId }
@@ -127,6 +134,9 @@ class ProtonViewModel(
 
     /** Partial session waiting for a 2FA code (kept in memory only). */
     private var pending2faSession: ProtonSession? = null
+
+    /** Polls the tunnel's transfer totals once a second while connected. */
+    private var statsJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         ProtonUiState(searchQuery = savedStateHandle.get<String>(KEY_SEARCH).orEmpty())
@@ -220,9 +230,48 @@ class ProtonViewModel(
                 }
                 if (vpn is VpnState.Connected) {
                     store.saveWasConnected(true)
+                    startStatsPolling()
+                } else {
+                    stopStatsPolling()
                 }
             }
         }
+    }
+
+    /**
+     * Live ↓/↑ speeds for the stat chips: read the WireGuard backend's
+     * transfer totals once a second and publish the per-second deltas.
+     * Read-only — it never touches the tunnel itself. Any failure just
+     * leaves the previous speeds in place; disconnecting zeroes them.
+     */
+    private fun startStatsPolling() {
+        if (statsJob?.isActive == true) return
+        statsJob = viewModelScope.launch(Dispatchers.IO) {
+            var lastRx = -1L
+            var lastTx = -1L
+            var lastAt = 0L
+            while (true) {
+                delay(1000)
+                if (_uiState.value.connectionState !is VpnState.Connected) break
+                val now = System.currentTimeMillis()
+                val (rx, tx) = WireGuardTunnelManager.currentStats() ?: continue
+                if (lastRx >= 0 && lastAt > 0) {
+                    val dt = (now - lastAt).coerceAtLeast(1) / 1000.0
+                    val rxBps = ((rx - lastRx).coerceAtLeast(0) / dt).toLong()
+                    val txBps = ((tx - lastTx).coerceAtLeast(0) / dt).toLong()
+                    _uiState.update { it.copy(rxBps = rxBps, txBps = txBps) }
+                }
+                lastRx = rx
+                lastTx = tx
+                lastAt = now
+            }
+        }
+    }
+
+    private fun stopStatsPolling() {
+        statsJob?.cancel()
+        statsJob = null
+        _uiState.update { it.copy(rxBps = 0, txBps = 0) }
     }
 
     // ---- Accounts ------------------------------------------------------
