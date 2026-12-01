@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -121,6 +122,11 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var watchdogRunnable by remember { mutableStateOf<Runnable?>(null) }
     var captureCheckRunnable by remember { mutableStateOf<Runnable?>(null) }
+    // JS console errors from the page (diagnostic: tells us exactly why
+    // Proton's app does not boot inside this WebView) and the WebView
+    // package version (an outdated System WebView is the usual suspect).
+    var consoleErrors by remember { mutableStateOf<List<String>>(emptyList()) }
+    var webViewVersion by remember { mutableStateOf<String?>(null) }
     val captured = remember { mutableStateOf(false) }
     val vmRef = rememberUpdatedState(vm)
     val onCloseRef = rememberUpdatedState(onClose)
@@ -212,6 +218,14 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
             )
+            if (webViewVersion != null) {
+                Text(
+                    "نسخه WebView گوشی: $webViewVersion",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+            }
             if (pageLoading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
@@ -389,6 +403,13 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                 }
                             }
                             webChromeClient = object : WebChromeClient() {
+                                override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                                    if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                        consoleErrors = (consoleErrors + consoleMessage.message()).takeLast(3)
+                                    }
+                                    return super.onConsoleMessage(consoleMessage)
+                                }
+
                                 override fun onCreateWindow(
                                     view: WebView,
                                     isDialog: Boolean,
@@ -491,7 +512,13 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                             val watchdogStateJs =
                                 "(function(){try{" +
                                     "var b=document.body;if(!b)return 'empty';" +
-                                    "if(document.querySelector('input'))return 'form';" +
+                                    "var vis=false;" +
+                                    "var ins=document.querySelectorAll('input');" +
+                                    "for(var i=0;i<ins.length;i++){" +
+                                    "var el=ins[i];var cs=getComputedStyle(el);" +
+                                    "if(el.type!=='hidden'&&cs.display!=='none'&&cs.visibility!=='hidden'&&el.offsetWidth>0){vis=true;break;}" +
+                                    "};" +
+                                    "if(vis)return 'form';" +
                                     "var t=b.innerText||'';" +
                                     "if(t.indexOf('Loading Proton Account')>=0)return 'loading';" +
                                     "if(t.replace(/\\s/g,'').length<30)return 'empty';" +
@@ -539,6 +566,7 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                             }
                             postDelayed(watchdog, 5000)
                             watchdogRunnable = watchdog
+                            webViewVersion = WebView.getCurrentWebViewPackage(ctx)?.versionName
                             webViewRef = this
                         }
                     },
@@ -565,9 +593,40 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Center
                         )
+                        if (consoleErrors.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                "خطای صفحه: " + consoleErrors.last(),
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(onClick = { webViewRef?.reload() }) {
                             Text("تلاش دوباره")
+                        }
+                    }
+                }
+                if (consoleErrors.isNotEmpty() && pageError == null && !showCaptureHelp) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    "خطای صفحه وب:",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    consoleErrors.last(),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
                     }
                 }
