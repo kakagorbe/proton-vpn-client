@@ -10,10 +10,15 @@ import java.net.InetAddress
  * DNS-over-HTTPS for all Proton API traffic.
  *
  * Iranian ISPs block Proton domains at the DNS level: their resolver
- * answers "no such host" for api.proton.me / api.protonvpn.ch, so a
- * plain lookup fails before any connection is even attempted. DoH
- * resolves the names over HTTPS instead, using IP-literal bootstrap
- * hosts so the DoH endpoints themselves never need a DNS lookup.
+ * answers "no such host" for api.protonvpn.ch, so a plain lookup fails
+ * before any connection is even attempted. DoH resolves the names over
+ * HTTPS instead, using IP-literal bootstrap hosts so the DoH endpoints
+ * themselves never need a DNS lookup.
+ *
+ * NOTE: api.proton.me is NOT fixed by DoH — it has no public DNS record
+ * at all (NXDOMAIN on Cloudflare + Google DoH), so the auth client does
+ * not use it anymore (it uses mail-api.proton.me, which resolves fine).
+ * DoH here is for api.protonvpn.ch and any other Proton host.
  *
  * Lookup order: Cloudflare DoH, then Google DoH, then the system
  * resolver. It never throws while a fallback could still work.
