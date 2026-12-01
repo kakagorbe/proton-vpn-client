@@ -368,6 +368,35 @@ class ProtonViewModel(
         }
     }
 
+    /**
+     * Login from the in-app browser (WebView). The WebView solved any
+     * CAPTCHA itself; here we only receive the session tokens it
+     * captured from Proton's web client storage. The tokens are stored
+     * exactly like the native SRP login stores them, and the server
+     * list is fetched right away — same path as [onLoginSuccess].
+     * The web session carries no username, so it is fetched from the
+     * API; the on-page email hint (if any) and a generic label are
+     * the fallbacks. The username is display-only; the UID is the
+     * identity.
+     */
+    fun loginWithWebSession(
+        uid: String,
+        accessToken: String,
+        refreshToken: String,
+        usernameHint: String?
+    ) {
+        if (_uiState.value.isLoggingIn) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoggingIn = true, loginError = null, needs2fa = false) }
+            val session = ProtonSession(uid, accessToken, refreshToken, "")
+            val username = auth.fetchUsername(session).getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: usernameHint?.takeIf { it.isNotBlank() }
+                ?: "اکانت پروتون"
+            onLoginSuccess(session.copy(username = username))
+        }
+    }
+
     private fun onLoginSuccess(session: ProtonSession) {
         viewModelScope.launch {
             val existing = secureStore.getAccountByUid(session.uid)
