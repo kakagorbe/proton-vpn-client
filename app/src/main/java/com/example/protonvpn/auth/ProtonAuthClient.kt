@@ -1,5 +1,6 @@
 package com.example.protonvpn.auth
 
+import com.example.protonvpn.api.ProtonDns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -7,6 +8,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -60,9 +62,26 @@ sealed interface LoginResult {
 class ProtonAuthClient {
 
     private val http = OkHttpClient.Builder()
+        .dns(ProtonDns.dns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * A DNS failure (UnknownHostException, anywhere in the cause chain)
+     * means Proton is blocked at the network level here — say so
+     * plainly instead of showing the raw exception text.
+     */
+    private fun connectionErrorMessage(e: Exception): String {
+        val isDnsFailure =
+            generateSequence(e as Throwable?) { it.cause }
+                .any { it is UnknownHostException }
+        return if (isDnsFailure) {
+            "به پروتون وصل نشد؛ به نظر می‌رسد پروتون در شبکه شما فیلتر است. با یک VPN دیگر وصل شوید و دوباره تلاش کنید."
+        } else {
+            "اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}"
+        }
+    }
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -132,7 +151,7 @@ class ProtonAuthClient {
             )
         } catch (e: Exception) {
             Result.failure(
-                IllegalStateException("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
+                IllegalStateException(connectionErrorMessage(e))
             )
         }
     }
@@ -211,7 +230,7 @@ class ProtonAuthClient {
                     LoginResult.Success(session)
                 }
             } catch (e: Exception) {
-                LoginResult.Error("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
+                LoginResult.Error(connectionErrorMessage(e))
             }
         }
 
