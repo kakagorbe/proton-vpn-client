@@ -53,6 +53,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.security.crypto)
     implementation(libs.okhttp)
+    implementation(libs.okhttp.dnsoverhttps)
     implementation(libs.wireguard.tunnel)
     implementation(libs.bouncycastle.bcprov)
     implementation(libs.bouncycastle.bcpg)
