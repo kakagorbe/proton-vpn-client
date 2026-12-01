@@ -149,15 +149,6 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
     var pasteText by rememberSaveable { mutableStateOf("") }
     var showHelp by rememberSaveable { mutableStateOf(false) }
 
-    val notificationLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) {
-        if (pendingConnect) {
-            pendingConnect = false
-            doConnect()
-        }
-    }
-
     val vpnLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
@@ -170,6 +161,15 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
 
     fun doConnect() {
         vm.prepareAndConnect { intent -> vpnLauncher.launch(intent) }
+    }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        if (pendingConnect) {
+            pendingConnect = false
+            doConnect()
+        }
     }
 
     val confPicker = rememberLauncherForActivityResult(
