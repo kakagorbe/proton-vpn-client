@@ -19,6 +19,8 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -110,6 +112,12 @@ import com.example.protonvpn.auth.parseWebSessionResult
  *  - loadUrl is guarded so the page can only ever load once, even
  *    if the view is ever recreated (a reload would restart the SPA
  *    boot from scratch each time).
+ *
+ * 1.0.10 — the 1.0.9 diagnostics showed a CSP error from a sub-frame
+ * (not the login document), but only the LAST console error was kept
+ * (takeLast(3)) and shown, so the real boot error — if any — stayed
+ * hidden. Now the last 10 console errors are all shown, plus the
+ * current page URL, so the actual boot failure can be seen.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -221,6 +229,14 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
             if (webViewVersion != null) {
                 Text(
                     "نسخه WebView گوشی: $webViewVersion",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+            }
+            if (currentUrl != null) {
+                Text(
+                    "آدرس صفحه: $currentUrl",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 14.dp)
@@ -405,7 +421,7 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                             webChromeClient = object : WebChromeClient() {
                                 override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                                     if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                        consoleErrors = (consoleErrors + consoleMessage.message()).takeLast(3)
+                                        consoleErrors = (consoleErrors + consoleMessage.message()).takeLast(10)
                                     }
                                     return super.onConsoleMessage(consoleMessage)
                                 }
@@ -584,7 +600,8 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                         modifier = Modifier
                             .fillMaxSize()
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(24.dp),
+                            .padding(24.dp)
+                            .verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Spacer(modifier = Modifier.height(48.dp))
@@ -596,7 +613,7 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                         if (consoleErrors.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                "خطای صفحه: " + consoleErrors.last(),
+                                "خطاهای صفحه: " + consoleErrors.joinToString("\n\n"),
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center
                             )
@@ -623,7 +640,7 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Text(
-                                    consoleErrors.last(),
+                                    consoleErrors.joinToString("\n\n"),
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
