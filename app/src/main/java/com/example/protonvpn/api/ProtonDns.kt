@@ -44,17 +44,19 @@ object ProtonDns {
         doh("https://dns.google/dns-query", "8.8.8.8", "8.8.4.4")
     }
 
-    val dns: Dns = Dns { hostname ->
-        try {
-            return@Dns cloudflareDoh.lookup(hostname)
-        } catch (_: Exception) {
-            // Fall through to the next resolver.
+    val dns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            try {
+                return cloudflareDoh.lookup(hostname)
+            } catch (_: Exception) {
+                // Fall through to the next resolver.
+            }
+            try {
+                return googleDoh.lookup(hostname)
+            } catch (_: Exception) {
+                // Fall through to the system resolver.
+            }
+            return Dns.SYSTEM.lookup(hostname)
         }
-        try {
-            return@Dns googleDoh.lookup(hostname)
-        } catch (_: Exception) {
-            // Fall through to the system resolver.
-        }
-        Dns.SYSTEM.lookup(hostname)
     }
 }
