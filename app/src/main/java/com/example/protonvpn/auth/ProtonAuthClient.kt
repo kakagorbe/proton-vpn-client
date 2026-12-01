@@ -126,24 +126,41 @@ class ProtonAuthClient {
         return b
     }
 
-    private fun post(url: String, body: JSONObject, session: ProtonSession? = null): JSONObject =
-        baseRequest(url, session)
+    /**
+     * POST and parse the JSON answer. The HTTP status travels with the
+     * JSON (key "HttpStatus") so a rate-limit (429) or a server outage
+     * (5xx) is told apart from a wrong password — otherwise a 429 with
+     * a non-JSON body used to surface as the cryptic
+     * "پاسخ پروتون قابل خواندن نبود".
+     */
+    private fun post(url: String, body: JSONObject, session: ProtonSession? = null): JSONObject {
+        val req = baseRequest(url, session)
             .post(body.toString().toRequestBody(jsonMedia))
             .build()
-            .let { req -> http.newCall(req).execute().use { it.body?.string().orEmpty() } }
-            .let { text ->
-                try {
-                    JSONObject(text)
-                } catch (_: Exception) {
-                    JSONObject().put("Code", -1).put("Error", "پاسخ پروتون قابل خواندن نبود")
-                }
-            }
+        val (httpCode, text) = http.newCall(req).execute().use { resp ->
+            resp.code to (resp.body?.string().orEmpty())
+        }
+        val parsed = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            JSONObject().put("Code", -1).put("Error", "پاسخ پروتون قابل خواندن نبود")
+        }
+        parsed.put("HttpStatus", httpCode)
+        if (httpCode == 429 && parsed.optInt("Code", -1) == -1) {
+            parsed.put("Code", 429)
+        }
+        return parsed
+    }
 
-    private fun codeErrorMessage(json: JSONObject): String {
+    private fun codeErrorMessage(json: JSONObject, twoFactorContext: Boolean = false): String {
+        val http = json.optInt("HttpStatus", 0)
+        if (http == 429) return "تلاش‌های ورود زیاد شد؛ چند دقیقه صبر کن و دوباره تلاش کن"
+        if (http == 408 || http == 504) return "سرور پروتون دیر جواب داد؛ دوباره تلاش کن"
+        if (http >= 500) return "سرور پروتون فعلاً در دسترس نیست؛ کمی بعد دوباره تلاش کن"
         val code = json.optInt("Code", -1)
         val serverMsg = json.optString("Error").ifBlank { null }
         return when (code) {
-            8002 -> "رمز اشتباه است"
+            8002 -> if (twoFactorContext) "کد دومرحله‌ای اشتباه است" else "رمز اشتباه است"
             8100 -> "این اکانت با SSO وارد می‌شود، نه با رمز"
             8101 -> "پروتون می‌گوید باید با SRP وارد شوی"
             9001 -> "پروتون تایید انسانی (کپچا) می‌خواهد — یک بار از مرورگر وارد شو"
@@ -151,6 +168,7 @@ class ProtonAuthClient {
             10013 -> "این اکانت حالت قدیمی دو رمزه دارد و رمز صندوق پستی می‌خواهد"
             5003 -> "نسخه برنامه برای پروتون قدیمی شده"
             401 -> "نشست پروتون معتبر نیست"
+            429 -> "تلاش‌های ورود زیاد شد؛ چند دقیقه صبر کن و دوباره تلاش کن"
             else -> serverMsg ?: "خطای پروتون (کد $code)"
         }
     }
@@ -275,7 +293,9 @@ class ProtonAuthClient {
                 )
                 val apiCode = json.optInt("Code", -1)
                 if (apiCode != 1000) {
-                    return@withContext LoginResult.Error(codeErrorMessage(json))
+                    return@withContext LoginResult.Error(
+                        codeErrorMessage(json, twoFactorContext = true)
+                    )
                 }
                 val accessToken = json.optString("AccessToken")
                     .ifBlank { partialSession.accessToken }
@@ -338,15 +358,20 @@ class ProtonAuthClient {
     suspend fun fetchUsername(session: ProtonSession): Result<String> =
         withContext(Dispatchers.IO) {
             try {
-                val text = baseRequest("$CORE_BASE/core/v4/users", session)
+                val (httpCode, text) = baseRequest("$CORE_BASE/core/v4/users", session)
                     .get()
                     .build()
-                    .let { req -> http.newCall(req).execute().use { it.body?.string().orEmpty() } }
+                    .let { req ->
+                        http.newCall(req).execute().use { resp ->
+                            resp.code to (resp.body?.string().orEmpty())
+                        }
+                    }
                 val json = try {
                     JSONObject(text)
                 } catch (_: Exception) {
                     JSONObject()
                 }
+                json.put("HttpStatus", httpCode)
                 val code = json.optInt("Code", -1)
                 if (code != 1000) {
                     return@withContext Result.failure(
