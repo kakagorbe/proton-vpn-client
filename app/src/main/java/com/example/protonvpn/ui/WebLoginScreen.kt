@@ -1,12 +1,15 @@
 package com.example.protonvpn.ui
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -50,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.protonvpn.auth.WEB_LOGIN_URL
 import com.example.protonvpn.auth.WEB_SESSION_JS
 import com.example.protonvpn.auth.parseWebSessionResult
@@ -82,6 +87,28 @@ import com.example.protonvpn.auth.parseWebSessionResult
  *    page never flashes white.
  *  - If the user visibly logged in (left /login) but no session was
  *    captured, a card offers a manual session re-check.
+ *
+ * 1.0.7 — the page still went white in the WebView although the same
+ * URL works in Chrome on the same phone/VPN (Amin, 1.0.6): the page
+ * reaches Proton and shows its own "Loading Proton Account..." shell,
+ * then the SPA never finishes booting and the body goes white. The
+ * 1.0.6 nets all missed that exact sequence: the one-shot blank
+ * check runs 5 s after load and passes on the loading shell itself
+ * (it is >30 chars), and the 30 s timeout is dead once
+ * onPageFinished already cleared pageLoading — so a page that goes
+ * white afterwards was never reported. Fixed here:
+ *  - A repeating watchdog checks every 5 s whether the login form
+ *    ever appeared; if nothing appears within ~25 s it reports a
+ *    stuck page with a retry instead of sitting white forever.
+ *  - A Chrome-like user agent: the default WebView UA carries the
+ *    "wv" / "Version/4.0" markers, so Proton is now served (and
+ *    boots) exactly like in Chrome.
+ *  - Popup windows (hCaptcha and other Proton flows can open one)
+ *    are now supported through WebChromeClient.onCreateWindow
+ *    instead of being silently dropped.
+ *  - loadUrl is guarded so the page can only ever load once, even
+ *    if the view is ever recreated (a reload would restart the SPA
+ *    boot from scratch each time).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,9 +117,20 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
     var pageError by remember { mutableStateOf<String?>(null) }
     var showCaptureHelp by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var currentUrl by remember { mutableStateOf<String?>(null) }
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
     val captured = remember { mutableStateOf(false) }
     val vmRef = rememberUpdatedState(vm)
     val onCloseRef = rememberUpdatedState(onClose)
+
+    // Closes (and destroys) a popup window opened by the page, e.g.
+    // the hCaptcha challenge. The state is cleared first so the
+    // dialog goes away, then the detached view is destroyed.
+    val closePopup: () -> Unit = {
+        val popup = popupWebView
+        popupWebView = null
+        popup?.let { it.stopLoading(); it.destroy() }
+    }
 
     // One-shot + periodic capture: the web client writes its session
     // asynchronously after login, so we check on every page load and
@@ -187,15 +225,24 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                 domStorageEnabled = true
                                 databaseEnabled = true
                                 javaScriptCanOpenWindowsAutomatically = true
+                                setSupportMultipleWindows(true)
                                 // Proton serves everything over HTTPS, but
                                 // tolerate mixed content the way a browser
                                 // does instead of silently blanking the page.
                                 mixedContentMode =
                                     WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                // Look like Chrome, not like an embedded
+                                // view: Proton's web app boots as in
+                                // Chrome when the "wv" / "Version/4.0"
+                                // markers are gone.
+                                userAgentString = chromeLikeUa(ctx)
                             }
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance()
                                 .setAcceptThirdPartyCookies(this, true)
+                            // Counts consecutive watchdog checks that saw
+                            // no login form; reset on every new page load.
+                            var watchdogBad = 0
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView,
@@ -247,10 +294,13 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     pageLoading = true
                                     pageError = null
                                     showCaptureHelp = false
+                                    currentUrl = url
+                                    watchdogBad = 0
                                 }
 
                                 override fun onPageFinished(view: WebView, url: String?) {
                                     pageLoading = false
+                                    currentUrl = url
                                     view.postDelayed({ tryCapture(view) }, 1200)
                                     // Blank-page guard: a page that
                                     // "finished" but rendered almost no
@@ -330,13 +380,64 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     handler.cancel()
                                 }
                             }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onCreateWindow(
+                                    view: WebView,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message
+                                ): Boolean {
+                                    // hCaptcha (and other Proton flows) can
+                                    // open a popup window; without this the
+                                    // window.open() call is silently dropped
+                                    // and the flow stalls. The popup is shown
+                                    // as a full-screen dialog over this screen
+                                    // and talks back to the main page through
+                                    // window.opener, exactly like in a browser.
+                                    return try {
+                                        val popup = WebView(view.context).apply {
+                                            setBackgroundColor(Color.parseColor("#0C0913"))
+                                            settings.apply {
+                                                javaScriptEnabled = true
+                                                domStorageEnabled = true
+                                                databaseEnabled = true
+                                                javaScriptCanOpenWindowsAutomatically = true
+                                                setSupportMultipleWindows(true)
+                                                mixedContentMode =
+                                                    WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                                userAgentString = chromeLikeUa(view.context)
+                                            }
+                                            CookieManager.getInstance()
+                                                .setAcceptThirdPartyCookies(this, true)
+                                            webViewClient = WebViewClient()
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onCloseWindow(window: WebView) {
+                                                    closePopup()
+                                                }
+                                            }
+                                        }
+                                        popupWebView = popup
+                                        val transport =
+                                            resultMsg.obj as WebView.WebViewTransport
+                                        transport.webView = popup
+                                        resultMsg.sendToTarget()
+                                        true
+                                    } catch (_: Exception) {
+                                        false
+                                    }
+                                }
+                            }
                             // Fresh browser login every time: drop any
                             // previous web session so a second account
                             // really gets its own login page.
                             CookieManager.getInstance().removeAllCookies(null)
                             WebStorage.getInstance().deleteAllData()
                             clearCache(true)
-                            loadUrl(WEB_LOGIN_URL)
+                            // Load exactly once: the factory must never run
+                            // a second load (e.g. if the view is ever
+                            // recreated), or the SPA would restart its
+                            // boot from scratch each time.
+                            if (url == null) loadUrl(WEB_LOGIN_URL)
                             // Load timeout: a hung page used to spin
                             // forever. After ~30 s with no finish, say
                             // so plainly instead of spinning endlessly.
@@ -362,11 +463,75 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                 }
                             }
                             postDelayed(check, 2500)
+                            // Watchdog: Proton's SPA sometimes never
+                            // finishes booting inside a WebView — it sits
+                            // on "Loading Proton Account..." and then the
+                            // body goes white. The one-shot blank check
+                            // above already passed by then (the loading
+                            // shell itself is >30 chars), and the 30 s
+                            // timeout above is dead once onPageFinished
+                            // cleared pageLoading — so a page that goes
+                            // white afterwards was never reported. Check
+                            // the page state every 5 s; if the login form
+                            // never appears within ~25 s, say so plainly
+                            // instead of sitting white forever.
+                            val watchdogStateJs =
+                                "(function(){try{" +
+                                    "var b=document.body;if(!b)return 'empty';" +
+                                    "if(document.querySelector('input'))return 'form';" +
+                                    "var t=b.innerText||'';" +
+                                    "if(t.indexOf('Loading Proton Account')>=0)return 'loading';" +
+                                    "if(t.replace(/\\s/g,'').length<30)return 'empty';" +
+                                    "return 'other';" +
+                                    "}catch(e){return 'error'}})()"
+                            val watchdog = object : Runnable {
+                                override fun run() {
+                                    if (captured.value || pageError != null) return
+                                    self.evaluateJavascript(watchdogStateJs) { raw ->
+                                        if (captured.value || pageError != null) return@evaluateJavascript
+                                        val state = raw?.trim()?.trim('"').orEmpty()
+                                        if (state == "form") {
+                                            watchdogBad = 0
+                                            return@evaluateJavascript
+                                        }
+                                        // The user already left /login (a
+                                        // post-login page has no login form
+                                        // either) — the capture-help card
+                                        // owns that state, not this watchdog.
+                                        val urlNow = currentUrl
+                                        if (urlNow != null && !urlNow.contains("/login")) {
+                                            watchdogBad = 0
+                                            return@evaluateJavascript
+                                        }
+                                        watchdogBad++
+                                        if (watchdogBad >= 5) {
+                                            pageLoading = false
+                                            pageError = if (state == "loading") {
+                                                "صفحه پروتون روی «در حال بارگذاری» گیر کرد و فرم ورود نیامد؛ " +
+                                                    "مرورگر داخلی برنامه نتوانست وب‌اپ پروتون را کامل لود کند " +
+                                                    "(در کروم گوشی باز می‌شود). دوباره تلاش کن؛ اگر باز هم نشد " +
+                                                    "از «لاگین کردن معمولی» استفاده کن."
+                                            } else {
+                                                "صفحه پروتون خالی ماند و فرم ورود نیامد؛ مرورگر داخلی " +
+                                                    "برنامه نتوانست وب‌اپ پروتون را کامل لود کند. دوباره " +
+                                                    "تلاش کن؛ اگر باز هم نشد از «لاگین کردن معمولی» " +
+                                                    "استفاده کن."
+                                            }
+                                        }
+                                    }
+                                    if (!captured.value && pageError == null) {
+                                        self.postDelayed(this, 5000)
+                                    }
+                                }
+                            }
+                            postDelayed(watchdog, 5000)
                             webViewRef = this
                         }
                     },
                     onRelease = { view ->
+                        view.removeCallbacksAndMessages(null)
                         view.stopLoading()
+                        popupWebView?.destroy()
                         view.destroy()
                     },
                     modifier = Modifier.fillMaxSize()
@@ -431,5 +596,47 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                 }
             }
         }
+        // Popup window (hCaptcha etc.) opened by the page: a
+        // full-screen dialog over this screen.
+        val popup = popupWebView
+        if (popup != null) {
+            Dialog(
+                onDismissRequest = closePopup,
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
+                    AndroidView(
+                        factory = { popup },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IconButton(
+                        onClick = closePopup,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "بستن پنجره")
+                    }
+                }
+            }
+        }
     }
+}
+
+/**
+ * The default WebView user agent carries the "wv" / "Version/4.0"
+ * markers, which mark the request as coming from an embedded view.
+ * Proton's web app boots as in Chrome when those markers are gone.
+ * Same engine, Chrome's identity.
+ */
+private fun chromeLikeUa(context: Context): String {
+    val def = WebSettings.getDefaultUserAgent(context)
+    return def
+        .replace("Version/4.0 ", "")
+        .replace("; wv", "")
+        .replace(" wv", "")
 }
