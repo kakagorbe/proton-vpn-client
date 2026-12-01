@@ -3,6 +3,20 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// The fixed debug keystore is stored base64-encoded in
+// app/debug.keystore.b64 (the repo cannot hold the binary directly);
+// decode it at configuration time so every CI build signs with the
+// SAME key — a fresh APK then installs over the previous one instead
+// of failing with "package conflicts". Standard public debug
+// passwords android/android — this is NOT the release key.
+if (file("app/debug.keystore.b64").exists()) {
+    file("app/debug.keystore").writeBytes(
+        java.util.Base64.getDecoder().decode(
+            file("app/debug.keystore.b64").readText().trim()
+        )
+    )
+}
+
 android {
     namespace = "com.example.protonvpn"
     compileSdk = 35
@@ -18,10 +32,9 @@ android {
         }
     }
 
-    // Fixed debug keystore (app/debug.keystore, standard public debug
-    // passwords android/android) so every Actions build signs with the
-    // SAME key — a fresh APK then installs over the previous one instead
-    // of failing with "package conflicts". This is NOT the release key.
+    // Fixed debug keystore (decoded from app/debug.keystore.b64 just
+    // above; standard public debug passwords android/android) so every
+    // Actions build signs with the SAME key. This is NOT the release key.
     signingConfigs {
         getByName("debug") {
             storeFile = file("debug.keystore")
