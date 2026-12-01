@@ -566,7 +566,7 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                             }
                             postDelayed(watchdog, 5000)
                             watchdogRunnable = watchdog
-                            webViewVersion = WebView.getCurrentWebViewPackage(ctx)?.versionName
+                            webViewVersion = WebView.getCurrentWebViewPackage()?.versionName
                             webViewRef = this
                         }
                     },
