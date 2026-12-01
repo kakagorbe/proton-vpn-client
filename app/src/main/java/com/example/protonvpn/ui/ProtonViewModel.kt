@@ -389,7 +389,21 @@ class ProtonViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoggingIn = true, loginError = null, needs2fa = false) }
             val session = ProtonSession(uid, accessToken, refreshToken, "")
-            val username = auth.fetchUsername(session).getOrNull()
+            val usernameResult = auth.fetchUsername(session)
+            if (usernameResult.isFailure &&
+                usernameResult.exceptionOrNull()?.message == "نشست پروتون معتبر نیست"
+            ) {
+                // The captured web tokens are not valid — do not store
+                // a dead session that would die confusingly later.
+                _uiState.update {
+                    it.copy(
+                        isLoggingIn = false,
+                        loginError = "نشست گرفته‌شده از مرورگر معتبر نیست؛ یک بار دیگر از طریق مرورگر وارد شو"
+                    )
+                }
+                return@launch
+            }
+            val username = usernameResult.getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: usernameHint?.takeIf { it.isNotBlank() }
                 ?: "اکانت پروتون"
@@ -549,13 +563,18 @@ class ProtonViewModel(
                     account = secureStore.getAccount(account.id)
                     result = api.fetchFreeServers(account?.accessToken, account?.uid)
                 } else {
-                    // Refresh failed: the session is dead — drop it.
+                    // Refresh failed: the session is dead — drop it and
+                    // point the user back to login. The banner is set
+                    // here too, not only by the follow-up call below,
+                    // so it shows even if that call fails on network.
                     secureStore.removeAccount(account.id)
                     refreshAccountState()
+                    val noAccountsLeft = secureStore.getAccounts().isEmpty()
                     result = api.fetchFreeServers(null, null)
                     _uiState.update {
                         it.copy(
-                            statusMessage = "نشست ${account.username} منقضی شد؛ دوباره وارد شو"
+                            statusMessage = "نشست ${account.username} منقضی شد؛ دوباره وارد شو",
+                            apiAuthRequired = noAccountsLeft || it.apiAuthRequired
                         )
                     }
                 }
