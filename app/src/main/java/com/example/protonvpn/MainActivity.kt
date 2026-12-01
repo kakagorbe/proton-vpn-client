@@ -21,8 +21,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -62,6 +64,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
@@ -132,6 +135,7 @@ import com.example.protonvpn.model.ProtonServer
 import com.example.protonvpn.ui.AccountInfo
 import com.example.protonvpn.ui.ProtonUiState
 import com.example.protonvpn.ui.ProtonViewModel
+import com.example.protonvpn.ui.WebLoginScreen
 import com.example.protonvpn.ui.theme.ProtonTheme
 import com.example.protonvpn.vpn.VpnState
 import kotlinx.coroutines.delay
@@ -193,6 +197,7 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
     var showPasteDialog by rememberSaveable { mutableStateOf(false) }
     var pasteText by rememberSaveable { mutableStateOf("") }
     var showHelp by rememberSaveable { mutableStateOf(false) }
+    var showWebLogin by rememberSaveable { mutableStateOf(false) }
 
     val vpnLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -234,6 +239,12 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
         } else {
             doConnect()
         }
+    }
+
+    // In-app browser login takes over the whole screen while open.
+    if (showWebLogin) {
+        WebLoginScreen(vm = vm, onClose = { showWebLogin = false })
+        return
     }
 
     Scaffold(
@@ -297,7 +308,8 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
                 Tab.Accounts -> AccountsTab(
                     vm = vm,
                     state = state,
-                    padding = PaddingValues(0.dp)
+                    padding = PaddingValues(0.dp),
+                    onOpenWebLogin = { showWebLogin = true }
                 )
             }
         }
@@ -1451,12 +1463,21 @@ private fun AddManualServerDialog(
 private fun AccountsTab(
     vm: ProtonViewModel,
     state: ProtonUiState,
-    padding: PaddingValues
+    padding: PaddingValues,
+    onOpenWebLogin: () -> Unit
 ) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var twoFaCode by remember { mutableStateOf("") }
     var showLogoutConfirm by remember { mutableStateOf<String?>(null) }
+    // Classic (SRP) login hides in a collapsible drawer — the browser
+    // login is the prominent one, it is the only way past CAPTCHA.
+    var showClassicLogin by rememberSaveable { mutableStateOf(false) }
+    val classicLoginArrowRotation by animateFloatAsState(
+        targetValue = if (showClassicLogin) 180f else 0f,
+        animationSpec = tween(300, easing = FastOutSlowInEasing),
+        label = "classicLoginArrow"
+    )
 
     LazyColumn(
         modifier = Modifier
@@ -1493,14 +1514,67 @@ private fun AccountsTab(
             )
         }
 
-        // Login form (when a free slot exists).
+        // Login (when a free slot exists): the in-app browser login is
+        // the prominent one — it is the only way past Proton's
+        // human-verification (CAPTCHA). The classic SRP login hides
+        // inside a collapsible drawer below it.
         if (state.accounts.size < 2) {
             item {
+                Button(
+                    onClick = onOpenWebLogin,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Public, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("ورود از طریق مرورگر")
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "اگر پروتون کپچا خواست، همین‌جا داخل برنامه حلش می‌کنی؛ " +
+                        "بعد از ورود، نشست به برنامه داده می‌شود.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            item {
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showClassicLogin = !showClassicLogin }
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "لاگین کردن معمولی",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                modifier = Modifier.graphicsLayer {
+                                    rotationZ = classicLoginArrowRotation
+                                }
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = showClassicLogin,
+                            enter = expandVertically(
+                                animationSpec = tween(300, easing = FastOutSlowInEasing)
+                            ) + fadeIn(animationSpec = tween(250)),
+                            exit = shrinkVertically(
+                                animationSpec = tween(250, easing = FastOutSlowInEasing)
+                            ) + fadeOut(animationSpec = tween(200))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                         Text(
                             if (state.accounts.isEmpty()) "ورود به پروتون" else "افزودن اکانت دوم",
                             fontWeight = FontWeight.Bold,
@@ -1592,6 +1666,8 @@ private fun AccountsTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                            }
+                        }
                     }
                 }
             }
