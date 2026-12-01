@@ -59,7 +59,9 @@ object WireGuardAutoConfig {
             "DNS = 10.2.0.1\n" +
             "[Peer]\n" +
             "PublicKey = ${server.wgPublicKey}\n" +
-            "AllowedIPs = 0.0.0.0/0\n" +
+            // Proton's own configs route IPv6 too; without ::/0 all IPv6
+            // traffic would leak outside the tunnel.
+            "AllowedIPs = 0.0.0.0/0, ::/0\n" +
             "Endpoint = ${server.ip}:51820\n"
     }
 }
