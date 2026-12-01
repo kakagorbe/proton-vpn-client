@@ -26,7 +26,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.lazy.animateItemPlacement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -542,10 +541,9 @@ fun StatusCard(
     val connected = connection is VpnState.Connected
     val connecting = connection is VpnState.Connecting
 
-    // Theme-aware success colours (the old fixed light-green broke dark mode).
-    val darkTheme = isSystemInDarkTheme()
-    val successColor = if (darkTheme) Color(0xFF8BD9A4) else Color(0xFF1B7A3D)
-    val successContainer = if (darkTheme) Color(0xFF1C3A28) else Color(0xFFE6F4EA)
+    // Dark-only success colours (the app has no light mode).
+    val successColor = Color(0xFF8BD9A4)
+    val successContainer = Color(0xFF17301F)
 
     val (title, subtitle, icon, tint) = when (val c = connection) {
         is VpnState.Connected -> Quadruple(
@@ -587,8 +585,25 @@ fun StatusCard(
         label = "statusCardColor"
     )
 
+    // Dark luxury: a soft purple halo behind the status card.
+    // Plain alpha fill only — no blur, cheap to render.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                MaterialTheme.shapes.medium
+            )
+            .padding(4.dp)
+    ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                MaterialTheme.shapes.medium
+            ),
         colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -647,6 +662,16 @@ fun StatusCard(
                 animationSpec = tween(400),
                 label = "connectButtonColor"
             )
+            // Dark luxury: soft purple glow behind the connect button.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                        MaterialTheme.shapes.extraLarge
+                    )
+                    .padding(3.dp)
+            ) {
             Button(
                 onClick = { if (connected) onDisconnect() else onConnectTapped() },
                 enabled = !connecting && !state.isPreparingConnection,
@@ -672,6 +697,7 @@ fun StatusCard(
                     }
                 }
             }
+            }
             if (!connected && !connecting) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -688,6 +714,7 @@ fun StatusCard(
                 )
             }
         }
+    }
     }
 }
 
@@ -709,7 +736,7 @@ private fun StatusIcon(icon: ImageVector, tint: Color, pulsing: Boolean) {
         label = "pulseScale"
     )
     val pulseAlpha by pulse.animateFloat(
-        initialValue = 0.55f,
+        initialValue = 0.7f,
         targetValue = 0f,
         animationSpec = infiniteRepeatable(
             animation = tween(1200, easing = FastOutSlowInEasing),
@@ -776,7 +803,7 @@ fun WgConfigCard(
             if (state.hasWgConfig) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF1B7A3D))
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF8BD9A4))
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(state.wgConfigName ?: "wireguard.conf", fontWeight = FontWeight.Medium)
@@ -894,17 +921,19 @@ fun ServerRow(
         ping < 0L -> "Timeout"
         else -> "$ping ms"
     }
+    // Dark-only colours: soft green / amber / red that stay readable on the
+    // near-black luxury surfaces (the old fixed greens were too dark).
     val pingColor = when {
-        ping == null -> Color.Gray
-        ping < 0L -> Color.Red
-        ping < 160L -> Color(0xFF1B7A3D)
-        ping < 400L -> Color(0xFFE65100)
-        else -> Color.Red
+        ping == null -> Color(0xFF9A94AE)
+        ping < 0L -> Color(0xFFFF8A80)
+        ping < 160L -> Color(0xFF8BD9A4)
+        ping < 400L -> Color(0xFFFFB74D)
+        else -> Color(0xFFFF8A80)
     }
     val loadColor = when {
-        server.load < 50 -> Color(0xFF1B7A3D)
-        server.load < 80 -> Color(0xFFE65100)
-        else -> Color.Red
+        server.load < 50 -> Color(0xFF8BD9A4)
+        server.load < 80 -> Color(0xFFFFB74D)
+        else -> Color(0xFFFF8A80)
     }
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer
@@ -913,7 +942,16 @@ fun ServerRow(
         label = "serverRowColor"
     )
     Card(
-        modifier = modifier.fillMaxWidth().clickable { onClick() },
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .then(
+                if (isSelected) Modifier.border(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                    MaterialTheme.shapes.medium
+                ) else Modifier
+            ),
         colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -1252,11 +1290,26 @@ fun AboutScreen(onBack: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(modifier = Modifier.height(24.dp))
+            // Dark luxury: soft purple halo behind the shield.
+            Box(
+                modifier = Modifier
+                    .size(116.dp)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
             Box(
                 modifier = Modifier
                     .size(96.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1265,6 +1318,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(48.dp)
                 )
+                }
             }
             Spacer(modifier = Modifier.height(16.dp))
             Text("پروتون VPN", fontSize = 28.sp, fontWeight = FontWeight.Bold)
