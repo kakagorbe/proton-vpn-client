@@ -36,6 +36,7 @@ class AppStore(private val context: Context) {
         val AUTO_SELECT = booleanPreferencesKey("auto_select")
         val LAST_REFRESH_MS = longPreferencesKey("last_refresh_ms")
         val WAS_CONNECTED = booleanPreferencesKey("was_connected")
+        val SELECTED_MANUAL_ID = stringPreferencesKey("selected_manual_server_id")
     }
 
     val serversFlow: Flow<List<ProtonServer>> = context.dataStore.data.map { prefs ->
@@ -78,6 +79,9 @@ class AppStore(private val context: Context) {
     val wasConnectedFlow: Flow<Boolean> =
         context.dataStore.data.map { it[Keys.WAS_CONNECTED] ?: false }
 
+    val selectedManualIdFlow: Flow<String?> =
+        context.dataStore.data.map { it[Keys.SELECTED_MANUAL_ID] }
+
     suspend fun saveServers(servers: List<ProtonServer>) {
         val arr = JSONArray()
         servers.forEach { arr.put(it.toJson()) }
@@ -105,5 +109,11 @@ class AppStore(private val context: Context) {
 
     suspend fun saveWasConnected(value: Boolean) {
         context.dataStore.edit { prefs -> prefs[Keys.WAS_CONNECTED] = value }
+    }
+
+    suspend fun saveSelectedManualId(id: String?) {
+        context.dataStore.edit { prefs ->
+            if (id == null) prefs.remove(Keys.SELECTED_MANUAL_ID) else prefs[Keys.SELECTED_MANUAL_ID] = id
+        }
     }
 }
