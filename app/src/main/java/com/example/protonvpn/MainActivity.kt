@@ -1,0 +1,1204 @@
+package com.example.protonvpn
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PasswordVisualTransformation
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.protonvpn.model.ProtonServer
+import com.example.protonvpn.ui.AccountInfo
+import com.example.protonvpn.ui.ProtonUiState
+import com.example.protonvpn.ui.ProtonViewModel
+import com.example.protonvpn.ui.theme.ProtonTheme
+import com.example.protonvpn.vpn.VpnState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val vm: ProtonViewModel = viewModel(factory = ProtonViewModel.Factory(application))
+            var showAbout by rememberSaveable { mutableStateOf(false) }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                ProtonTheme {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        if (showAbout) {
+                            AboutScreen(onBack = { showAbout = false })
+                        } else {
+                            ProtonScreen(vm = vm, onOpenAbout = { showAbout = true })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum class Tab { Servers, Accounts }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var tab by rememberSaveable { mutableStateOf(Tab.Servers) }
+    var pendingConnect by remember { mutableStateOf(false) }
+    var showPasteDialog by rememberSaveable { mutableStateOf(false) }
+    var pasteText by rememberSaveable { mutableStateOf("") }
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        if (pendingConnect) {
+            pendingConnect = false
+            doConnect()
+        }
+    }
+
+    val vpnLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            vm.startConnectService()
+        } else {
+            vm.setStatus("مجوز VPN رد شد")
+        }
+    }
+
+    fun doConnect() {
+        vm.prepareAndConnect { intent -> vpnLauncher.launch(intent) }
+    }
+
+    val confPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) vm.importWgConfigUri(uri)
+    }
+
+    fun onConnectTapped() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingConnect = true
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            doConnect()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("پروتون VPN", fontWeight = FontWeight.Bold)
+                        Text(
+                            "فقط پروتون • سرورهای رایگان",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = onOpenAbout) {
+                        Icon(Icons.Default.Info, contentDescription = "درباره برنامه")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == Tab.Servers,
+                    onClick = { tab = Tab.Servers },
+                    icon = { Icon(Icons.Default.Public, contentDescription = null) },
+                    label = { Text("سرورها") }
+                )
+                NavigationBarItem(
+                    selected = tab == Tab.Accounts,
+                    onClick = { tab = Tab.Accounts },
+                    icon = { Icon(Icons.Default.AccountCircle, contentDescription = null) },
+                    label = { Text("اکانت‌ها") }
+                )
+            }
+        }
+    ) { padding ->
+        when (tab) {
+            Tab.Servers -> ServersTab(
+                vm = vm,
+                state = state,
+                padding = padding,
+                showHelp = showHelp,
+                onToggleHelp = { showHelp = !showHelp },
+                onPickFile = { confPicker.launch(arrayOf("*/*")) },
+                onPaste = { showPasteDialog = true },
+                onConnectTapped = ::onConnectTapped
+            )
+            Tab.Accounts -> AccountsTab(
+                vm = vm,
+                state = state,
+                padding = padding
+            )
+        }
+    }
+
+    if (showPasteDialog) {
+        AlertDialog(
+            onDismissRequest = { showPasteDialog = false },
+            title = { Text("چسباندن متن کانفیگ") },
+            text = {
+                OutlinedTextField(
+                    value = pasteText,
+                    onValueChange = { pasteText = it },
+                    label = { Text("متن کامل فایل .conf") },
+                    minLines = 6,
+                    maxLines = 12,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vm.importWgConfigText(pasteText, "wireguard.conf")
+                    pasteText = ""
+                    showPasteDialog = false
+                }) { Text("ذخیره کانفیگ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteDialog = false }) { Text("انصراف") }
+            }
+        )
+    }
+}
+
+// ---------------------------------------------------------------------
+// Servers tab — clean: status + connect + update-servers + list only.
+// ---------------------------------------------------------------------
+
+@Composable
+private fun ServersTab(
+    vm: ProtonViewModel,
+    state: ProtonUiState,
+    padding: PaddingValues,
+    showHelp: Boolean,
+    onToggleHelp: () -> Unit,
+    onPickFile: () -> Unit,
+    onPaste: () -> Unit,
+    onConnectTapped: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+            .padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item { Spacer(modifier = Modifier.height(4.dp)) }
+
+        // ---- Status + connect ----
+        item {
+            StatusCard(
+                state = state,
+                onConnectTapped = onConnectTapped,
+                onDisconnect = { vm.disconnect() }
+            )
+        }
+
+        // ---- Servers header: count + update button + ping ----
+        item {
+            ServersHeaderCard(
+                state = state,
+                onRefresh = { vm.fetchServers(force = true) },
+                onPing = { vm.measurePings() }
+            )
+        }
+
+        // ---- Search + auto/manual ----
+        item {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = { vm.setSearchQuery(it) },
+                label = { Text("جستجوی کشور یا سرور (NL, US, JP…)") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { vm.setSearchQuery("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "پاک کردن")
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = if (state.autoSelect) "حالت خودکار (بهترین پینگ)" else "حالت انتخاب دستی",
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (state.autoSelect) "خودکار بهترین سرور را انتخاب می‌کند" else "خودت از لیست انتخاب کن",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = state.autoSelect,
+                    onCheckedChange = { vm.toggleAutoSelect(it) }
+                )
+            }
+        }
+
+        // ---- API auth-required banner ----
+        if (state.apiAuthRequired) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.WarningAmber, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("پروتون بدون ورود لیست نمی‌دهد", fontWeight = FontWeight.Bold)
+                            Text(
+                                state.serversError ?: "",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        TextButton(onClick = { vm.fetchServers(force = true) }) { Text("تلاش دوباره") }
+                    }
+                }
+            }
+        }
+
+        // ---- Loading / empty / error / list ----
+        if (state.isLoadingServers && state.servers.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("در حال دریافت لیست سرورها از پروتون…")
+                    }
+                }
+            }
+        } else if (state.servers.isEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(20.dp).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(40.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("لیست سرور خالی است", fontWeight = FontWeight.Bold)
+                        Text(
+                            state.serversError ?: "اینترنت را چک کن و دوباره تلاش کن",
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(onClick = { vm.fetchServers(force = true) }) { Text("تلاش دوباره") }
+                    }
+                }
+            }
+        } else if (state.filteredServers.isEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "برای «${state.searchQuery}» چیزی پیدا نشد",
+                        modifier = Modifier.padding(20.dp),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            items(state.filteredServers, key = { it.id }) { srv ->
+                ServerRow(
+                    server = srv,
+                    isSelected = state.selectedServerId == srv.id,
+                    onClick = { vm.selectServer(srv.id, manual = true) }
+                )
+            }
+        }
+
+        // ---- Manual .conf — small optional fallback, not the main flow ----
+        item {
+            WgConfigCard(
+                state = state,
+                showHelp = showHelp,
+                onToggleHelp = onToggleHelp,
+                onPickFile = onPickFile,
+                onPaste = onPaste,
+                onRemove = { vm.removeWgConfig() }
+            )
+        }
+
+        // ---- About the creator (footer) ----
+        item {
+            Text(
+                "این برنامه بدون ورود به اکانت پروتون، لیست سرور را نمی‌گیرد؛ " +
+                    "پروتون لیست رایگان را فقط به کاربران واردشده می‌دهد.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+fun StatusCard(
+    state: ProtonUiState,
+    onConnectTapped: () -> Unit,
+    onDisconnect: () -> Unit
+) {
+    val connection = state.connectionState
+    val connected = connection is VpnState.Connected
+    val connecting = connection is VpnState.Connecting
+
+    val (title, subtitle, icon, tint) = when (val c = connection) {
+        is VpnState.Connected -> Quadruple(
+            "متصل",
+            "متصل به ${c.label}" +
+                " • از ${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(c.sinceMs))}",
+            Icons.Default.CheckCircle,
+            Color(0xFF1B7A3D)
+        )
+        VpnState.Connecting -> Quadruple(
+            "در حال اتصال…",
+            "در حال برقراری تونل WireGuard",
+            Icons.Default.Refresh,
+            MaterialTheme.colorScheme.primary
+        )
+        is VpnState.Failed -> Quadruple(
+            "خطا در اتصال",
+            c.message,
+            Icons.Default.ErrorOutline,
+            MaterialTheme.colorScheme.error
+        )
+        VpnState.Disconnected -> Quadruple(
+            "قطع است",
+            "تونل VPN برقرار نیست؛ اینترنت تو از VPN رد نمی‌شود",
+            Icons.Default.PowerSettingsNew,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (connected) Color(0xFFE6F4EA) else MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(32.dp))
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall)
+                }
+                if (connecting || state.isPreparingConnection) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                }
+            }
+            if (state.wasConnectedBeforeRestart && !connected && !connecting) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "دفعه قبل وصل بودی ولی برنامه بسته شد؛ برای اتصال دوباره دکمه را بزن",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                state.statusMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = { if (connected) onDisconnect() else onConnectTapped() },
+                enabled = !connecting && !state.isPreparingConnection,
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (connected) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary
+                )
+            ) {
+                Icon(
+                    if (connected) Icons.Default.Close else Icons.Default.VpnKey,
+                    contentDescription = null
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        connected -> "قطع اتصال (${state.selectedServer?.name ?: ""})"
+                        connecting || state.isPreparingConnection -> "در حال اتصال…"
+                        else -> "اتصال به ${state.selectedServer?.name ?: "سرور"}"
+                    },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (!connected && !connecting) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = when {
+                        !state.isLoggedIn -> "برای اتصال اول از تب «اکانت‌ها» وارد شو"
+                        !state.hasWgConfig -> "با زدن دکمه، کانفیگ خودکار ساخته می‌شود"
+                        state.selectedServer == null -> "اول یک سرور از لیست انتخاب کن"
+                        else -> "با زدن دکمه، تونل واقعی WireGuard ساخته می‌شود"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@Composable
+fun WgConfigCard(
+    state: ProtonUiState,
+    showHelp: Boolean,
+    onToggleHelp: () -> Unit,
+    onPickFile: () -> Unit,
+    onPaste: () -> Unit,
+    onRemove: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.VpnKey, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("کانفیگ دستی (اختیاری)", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = onToggleHelp) {
+                    Icon(Icons.Default.HelpOutline, contentDescription = "راهنما")
+                }
+            }
+            Text(
+                "معمولاً لازم نیست: بعد از ورود، کانفیگ خودکار ساخته می‌شود. این بخش فقط برای وقتی است که کانفیگ خودکار کار نکرد.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (showHelp) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    "کانفیگ را از کجا بگیرم؟\n" +
+                        "۱) وارد account.protonvpn.com شو\n" +
+                        "۲) برو به Downloads ← WireGuard configuration\n" +
+                        "۳) یک سرور انتخاب کن و فایل .conf را دانلود کن\n" +
+                        "۴) همان فایل را اینجا وارد کن\n" +
+                        "کلید و کانفیگت را برای هیچ‌کس نفرست؛ فقط همین‌جا واردش کن.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (state.hasWgConfig) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF1B7A3D))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(state.wgConfigName ?: "wireguard.conf", fontWeight = FontWeight.Medium)
+                        Text(
+                            "سرور: ${state.wgEndpoint ?: "—"} • ذخیره امن (رمزگذاری‌شده)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = onRemove) {
+                        Icon(Icons.Default.Delete, contentDescription = null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("حذف")
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onPickFile, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.FileUpload, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("وارد کردن فایل .conf")
+                }
+                OutlinedButton(onClick = onPaste, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.ContentPaste, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("چسباندن متن")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ServersHeaderCard(
+    state: ProtonUiState,
+    onRefresh: () -> Unit,
+    onPing: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("سرورهای رایگان پروتون", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "${state.servers.size} سرور",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+            if (state.lastRefreshLabel.isNotEmpty()) {
+                Text(
+                    state.lastRefreshLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onRefresh,
+                    enabled = !state.isLoadingServers,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("دریافت سرورهای جدید")
+                }
+                OutlinedButton(
+                    onClick = onPing,
+                    enabled = !state.isMeasuringPing && state.servers.isNotEmpty(),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Speed, contentDescription = null)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("گرفتن پینگ")
+                }
+            }
+            if (state.isMeasuringPing) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { if (state.pingTotal > 0) state.pingProgress.toFloat() / state.pingTotal else 0f },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "پینگ: ${state.pingProgress} از ${state.pingTotal}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (state.isLoadingServers) {
+                Spacer(modifier = Modifier.height(10.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+fun ServerRow(server: ProtonServer, isSelected: Boolean, onClick: () -> Unit) {
+    val ping = server.pingMs
+    val pingLabel = when {
+        ping == null -> "--"
+        ping < 0L -> "Timeout"
+        else -> "$ping ms"
+    }
+    val pingColor = when {
+        ping == null -> Color.Gray
+        ping < 0L -> Color.Red
+        ping < 160L -> Color(0xFF1B7A3D)
+        ping < 400L -> Color(0xFFE65100)
+        else -> Color.Red
+    }
+    val loadColor = when {
+        server.load < 50 -> Color(0xFF1B7A3D)
+        server.load < 80 -> Color(0xFFE65100)
+        else -> Color.Red
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        server.countryCode.uppercase(),
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(server.name, fontWeight = FontWeight.Bold)
+                        if (isSelected) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "انتخاب شده",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        "${server.countryName}${if (server.city.isNotBlank()) " • ${server.city}" else ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(pingLabel, color = pingColor, fontWeight = FontWeight.Bold)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "بار سرور ${server.load}٪",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.width(84.dp)
+                )
+                LinearProgressIndicator(
+                    progress = { server.load.coerceIn(0, 100) / 100f },
+                    color = loadColor,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    server.ip,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Accounts tab — login, logout, account info, two-account switching.
+// Nothing about servers or connect lives here.
+// ---------------------------------------------------------------------
+
+@Composable
+private fun AccountsTab(
+    vm: ProtonViewModel,
+    state: ProtonUiState,
+    padding: PaddingValues
+) {
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var twoFaCode by remember { mutableStateOf("") }
+    var showLogoutConfirm by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+            .padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item { Spacer(modifier = Modifier.height(4.dp)) }
+        item {
+            Text(
+                "اکانت‌های پروتون",
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "با ورود به اکانت پروتون، برنامه خودش لیست سرورها را می‌گیرد و کانفیگ اتصال را خودکار می‌سازد. " +
+                    "رمز عبور فقط برای ورود استفاده می‌شود و هیچ‌وقت ذخیره نمی‌شود.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Signed-in accounts.
+        items(
+            items = state.accounts,
+            key = { it.id }
+        ) { account ->
+            AccountCard(
+                account = account,
+                onSwitch = { vm.switchAccount(account.id) },
+                onLogout = { showLogoutConfirm = account.id }
+            )
+        }
+
+        // Login form (when a free slot exists).
+        if (state.accounts.size < 2) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            if (state.accounts.isEmpty()) "ورود به پروتون" else "افزودن اکانت دوم",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            label = { Text("ایمیل یا نام کاربری پروتون") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email
+                            )
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("رمز عبور") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            // Plain remember — never rememberSaveable: the
+                            // password must not survive process death.
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password
+                            )
+                        )
+                        if (state.needs2fa) {
+                            OutlinedTextField(
+                                value = twoFaCode,
+                                onValueChange = { twoFaCode = it },
+                                label = { Text("کد دومرحله‌ای") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number
+                                )
+                            )
+                        }
+                        if (state.loginError != null) {
+                            Text(
+                                state.loginError!!,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (state.needs2fa) {
+                                    vm.submit2fa(twoFaCode.trim())
+                                } else {
+                                    vm.login(username.trim(), password)
+                                }
+                            },
+                            enabled = !state.isLoggingIn &&
+                                username.isNotBlank() &&
+                                (state.needs2fa || password.isNotBlank()),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (state.isLoggingIn) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("در حال ورود…")
+                            } else if (state.needs2fa) {
+                                Text("تایید کد دومرحله‌ای")
+                            } else {
+                                Text("ورود")
+                            }
+                        }
+                        Text(
+                            "رمز عبور فقط برای ورود استفاده می‌شود؛ روی گوشی ذخیره نمی‌شود.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            item {
+                Text(
+                    "حداکثر ۲ اکانت می‌شود داشت. برای اضافه کردن اکانت جدید، اول از یکی خارج شو.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            Text(
+                "برای گرفتن سرورهای رایگان، اکانت رایگان پروتون هم کافی است.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+
+    val logoutId = showLogoutConfirm
+    if (logoutId != null) {
+        val account = state.accounts.firstOrNull { it.id == logoutId }
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = null },
+            title = { Text("خروج از اکانت؟") },
+            text = {
+                Text(
+                    "از اکانت ${account?.username ?: ""} خارج می‌شوی؛ " +
+                        "توکن و کلیدهای ذخیره‌شده‌اش پاک می‌شود."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLogoutConfirm = null
+                    vm.logout(logoutId)
+                }) { Text("خارج شو") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = null }) { Text("انصراف") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AccountCard(
+    account: AccountInfo,
+    onSwitch: () -> Unit,
+    onLogout: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (account.isActive) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    account.username,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (account.isActive) {
+                    FilterChip(
+                        selected = true,
+                        onClick = {},
+                        label = { Text("فعال") }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!account.isActive) {
+                    OutlinedButton(onClick = onSwitch) { Text("جابه‌جایی به این اکانت") }
+                }
+                TextButton(onClick = onLogout) { Text("خروج") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AboutScreen(onBack: () -> Unit) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("درباره برنامه", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "بازگشت")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 20.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(modifier = Modifier.height(24.dp))
+            Box(
+                modifier = Modifier
+                    .size(96.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(48.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text("پروتون VPN", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "نسخه ۱٫۰٫۰ • فقط پروتون",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Creator card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                )
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Person,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                "سازنده",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                "azr",
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        "کد اولیه این برنامه را azr به امین داد و این برنامه از همان‌جا شروع شد.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Thank-you card
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Favorite,
+                        contentDescription = null,
+                        tint = Color(0xFFE91E63),
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        "ممنون azr که این برنامه را ساختی و با بقیه به اشتراک گذاشتی؛ بدون تو این برنامه نبود.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // About the app card
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text("درباره برنامه", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "پروتون VPN فقط برای پروتون است: بعد از ورود به اکانتت، لیست سرورهای رایگان را از خود پروتون می‌گیرد، " +
+                            "پینگ واقعی سرورها را اندازه می‌گیرد و کانفیگ اتصال را خودکار می‌سازد تا با WireGuard واقعی وصل شوی. " +
+                            "هیچ اتصال الکی‌ای نشان نمی‌دهد؛ اگر تونل برقرار نشود، همان خطای واقعی را می‌بینی.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                "این برنامه رسمی پروتون نیست و با Proton AG وابستگی ندارد.\nساخته‌شده با Kotlin و Jetpack Compose",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
