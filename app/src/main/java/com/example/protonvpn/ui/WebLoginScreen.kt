@@ -119,6 +119,8 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf<String?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
+    var watchdogRunnable by remember { mutableStateOf<Runnable?>(null) }
+    var captureCheckRunnable by remember { mutableStateOf<Runnable?>(null) }
     val captured = remember { mutableStateOf(false) }
     val vmRef = rememberUpdatedState(vm)
     val onCloseRef = rememberUpdatedState(onClose)
@@ -463,6 +465,7 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                 }
                             }
                             postDelayed(check, 2500)
+                            captureCheckRunnable = check
                             // Watchdog: Proton's SPA sometimes never
                             // finishes booting inside a WebView — it sits
                             // on "Loading Proton Account..." and then the
@@ -525,11 +528,13 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                 }
                             }
                             postDelayed(watchdog, 5000)
+                            watchdogRunnable = watchdog
                             webViewRef = this
                         }
                     },
                     onRelease = { view ->
-                        view.removeCallbacksAndMessages(null)
+                        watchdogRunnable?.let { view.removeCallbacks(it) }
+                        captureCheckRunnable?.let { view.removeCallbacks(it) }
                         view.stopLoading()
                         popupWebView?.destroy()
                         view.destroy()
