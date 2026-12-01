@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.example.protonvpn.model.ManualServer
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -183,6 +184,29 @@ class SecureStore(context: Context) {
         prefs.edit().remove(KEY_WG_KEYS_PREFIX + accountId).apply()
     }
 
+    // ---- manual servers (user-added WireGuard peers) -------------------
+    // The whole list (including each server's generated client private
+    // key) lives encrypted here, next to the account tokens — never in
+    // plain DataStore, never shown on screen.
+
+    /** Manual servers, in the order the user added them. */
+    fun getManualServers(): List<ManualServer> {
+        val raw = prefs.getString(KEY_MANUAL_SERVERS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { i -> ManualServer.fromJson(arr.getJSONObject(i)) }
+                .filterNotNull()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveManualServers(servers: List<ManualServer>) {
+        val arr = JSONArray()
+        servers.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString(KEY_MANUAL_SERVERS, arr.toString()).apply()
+    }
+
     // ---- active WireGuard .conf slot (manual import OR auto-generated) --
 
     fun putWgConfig(name: String, text: String) {
@@ -211,5 +235,6 @@ class SecureStore(context: Context) {
         const val KEY_WG_KEYS_PREFIX = "wg_keys_"
         const val KEY_WG_NAME = "wg_config_name"
         const val KEY_WG_TEXT = "wg_config_text"
+        const val KEY_MANUAL_SERVERS = "manual_servers_json"
     }
 }
