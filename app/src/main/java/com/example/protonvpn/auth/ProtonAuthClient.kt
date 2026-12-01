@@ -1,0 +1,300 @@
+package com.example.protonvpn.auth
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * Proton account login over the real core API (api.proton.me).
+ *
+ * Endpoints (documented in the GoLiveBypass API reference, which
+ * reverse-engineered them from Proton's own proton-python-client and
+ * go-srp, and observed them live against the API):
+ *   POST /core/v4/auth/info  — SRP parameters for a username
+ *   POST /core/v4/auth       — login with SRP proofs
+ *   POST /core/v4/auth/2fa   — submit a TOTP code
+ *   POST /auth/refresh       — refresh tokens
+ *   DELETE /auth             — logout (best effort)
+ *
+ * The password is used ONLY to compute the SRP proofs inside [login]
+ * and is never stored, never logged and never sent anywhere — the
+ * server only ever sees the proofs. Only the session tokens are kept,
+ * encrypted, in SecureStore.
+ *
+ * NOTE — live verification limits: api.proton.me does NOT answer from
+ * this machine at all (HTTP 000, while api.protonvpn.ch answers fine),
+ * so these calls are implemented from the documented API but have NOT
+ * been exercised live here. The first real login on Amin's phone is the
+ * test. Every failure is reported with the server's real message.
+ */
+data class ProtonSession(
+    val uid: String,
+    val accessToken: String,
+    val refreshToken: String,
+    val username: String
+)
+
+data class AuthInfo(
+    val version: Int,
+    val modulus: String,
+    val salt: String,
+    val serverEphemeral: String,
+    val srpSession: String
+)
+
+sealed interface LoginResult {
+    data class Success(val session: ProtonSession) : LoginResult
+    data class TwoFactorRequired(
+        val partialSession: ProtonSession,
+        val totpEnabled: Boolean
+    ) : LoginResult
+
+    data class Error(val message: String) : LoginResult
+}
+
+class ProtonAuthClient {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private fun baseRequest(url: String, session: ProtonSession? = null): Request.Builder {
+        val b = Request.Builder()
+            .url(url)
+            .header("x-pm-appversion", APP_VERSION)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+        if (session != null) {
+            b.header("Authorization", "Bearer ${session.accessToken}")
+            b.header("x-pm-uid", session.uid)
+        }
+        return b
+    }
+
+    private fun post(url: String, body: JSONObject, session: ProtonSession? = null): JSONObject =
+        baseRequest(url, session)
+            .post(body.toString().toRequestBody(jsonMedia))
+            .build()
+            .let { req -> http.newCall(req).execute().use { it.body?.string().orEmpty() } }
+            .let { text ->
+                try {
+                    JSONObject(text)
+                } catch (_: Exception) {
+                    JSONObject().put("Code", -1).put("Error", "پاسخ پروتون قابل خواندن نبود")
+                }
+            }
+
+    private fun codeErrorMessage(json: JSONObject): String {
+        val code = json.optInt("Code", -1)
+        val serverMsg = json.optString("Error").ifBlank { null }
+        return when (code) {
+            8002 -> "رمز اشتباه است"
+            8100 -> "این اکانت با SSO وارد می‌شود، نه با رمز"
+            8101 -> "پروتون می‌گوید باید با SRP وارد شوی"
+            9001 -> "پروتون تایید انسانی (کپچا) می‌خواهد — یک بار از مرورگر وارد شو"
+            9002 -> "پروتون تایید دستگاه می‌خواهد — یک بار از مرورگر وارد شو"
+            10013 -> "این اکانت حالت قدیمی دو رمزه دارد و رمز صندوق پستی می‌خواهد"
+            5003 -> "نسخه برنامه برای پروتون قدیمی شده"
+            401 -> "نشست پروتون معتبر نیست"
+            else -> serverMsg ?: "خطای پروتون (کد $code)"
+        }
+    }
+
+    /** POST /core/v4/auth/info — SRP parameters. No login needed. */
+    suspend fun getAuthInfo(username: String): Result<AuthInfo> = withContext(Dispatchers.IO) {
+        try {
+            val json = post(
+                "$CORE_BASE/core/v4/auth/info",
+                JSONObject().put("Username", username)
+            )
+            val code = json.optInt("Code", -1)
+            if (code != 1000) {
+                return@withContext Result.failure(
+                    IllegalStateException(codeErrorMessage(json))
+                )
+            }
+            Result.success(
+                AuthInfo(
+                    version = json.optInt("Version", 4),
+                    modulus = json.optString("Modulus"),
+                    salt = json.optString("Salt"),
+                    serverEphemeral = json.optString("ServerEphemeral"),
+                    srpSession = json.optString("SRPSession")
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
+            )
+        }
+    }
+
+    /**
+     * Full SRP login. Returns [LoginResult.Success] with the session, or
+     * [LoginResult.TwoFactorRequired] when the account has 2FA on.
+     */
+    suspend fun login(username: String, password: ByteArray): LoginResult =
+        withContext(Dispatchers.IO) {
+            val cleanUsername = username.trim()
+            val info = getAuthInfo(cleanUsername).getOrElse {
+                return@withContext LoginResult.Error(it.message ?: "خطا در دریافت اطلاعات ورود")
+            }
+            if (info.modulus.isBlank() || info.serverEphemeral.isBlank() ||
+                info.srpSession.isBlank()
+            ) {
+                return@withContext LoginResult.Error(
+                    "پروتون اطلاعات SRP را نفرستاد — دوباره تلاش کن"
+                )
+            }
+            val proofs = try {
+                Srp.generateProofs(
+                    version = info.version,
+                    username = cleanUsername,
+                    password = password,
+                    b64Salt = info.salt,
+                    signedModulus = info.modulus,
+                    serverEphemeralB64 = info.serverEphemeral
+                )
+            } catch (e: Exception) {
+                return@withContext LoginResult.Error(
+                    "ساخت اثبات ورود ممکن نشد: ${e.message ?: e.javaClass.simpleName}"
+                )
+            }
+            try {
+                val json = post(
+                    "$CORE_BASE/core/v4/auth",
+                    JSONObject().apply {
+                        put("Username", cleanUsername)
+                        put("ClientEphemeral", proofs.clientEphemeralB64)
+                        put("ClientProof", proofs.clientProofB64)
+                        put("SRPSession", info.srpSession)
+                        put("PersistentSession", 1)
+                    }
+                )
+                val code = json.optInt("Code", -1)
+                if (code != 1000) {
+                    return@withContext LoginResult.Error(codeErrorMessage(json))
+                }
+                val accessToken = json.optString("AccessToken")
+                val refreshToken = json.optString("RefreshToken")
+                val uid = json.optString("UID")
+                if (accessToken.isBlank() || refreshToken.isBlank() || uid.isBlank()) {
+                    return@withContext LoginResult.Error(
+                        "پروتون توکن ورود را نفرستاد — دوباره تلاش کن"
+                    )
+                }
+                // The server must prove it knows the same session key.
+                val serverProof = json.optString("ServerProof")
+                if (serverProof.isNotBlank() &&
+                    serverProof != proofs.expectedServerProofB64
+                ) {
+                    return@withContext LoginResult.Error(
+                        "پاسخ سرور تایید نشد — ممکن است اتصال امن نباشد"
+                    )
+                }
+                val session = ProtonSession(uid, accessToken, refreshToken, cleanUsername)
+                val twoFactor = json.optJSONObject("TwoFactor")
+                if (twoFactor != null && twoFactor.optInt("Enabled", 0) == 1) {
+                    LoginResult.TwoFactorRequired(
+                        session,
+                        totpEnabled = twoFactor.optInt("TOTP", 0) == 1
+                    )
+                } else {
+                    LoginResult.Success(session)
+                }
+            } catch (e: Exception) {
+                LoginResult.Error("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
+            }
+        }
+
+    /** POST /core/v4/auth/2fa — upgrade a 2FA-limited session. */
+    suspend fun submit2fa(partialSession: ProtonSession, code: String): LoginResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val json = post(
+                    "$CORE_BASE/core/v4/auth/2fa",
+                    JSONObject().put("TwoFactorCode", code.trim()),
+                    partialSession
+                )
+                val apiCode = json.optInt("Code", -1)
+                if (apiCode != 1000) {
+                    return@withContext LoginResult.Error(codeErrorMessage(json))
+                }
+                val accessToken = json.optString("AccessToken")
+                    .ifBlank { partialSession.accessToken }
+                val refreshToken = json.optString("RefreshToken")
+                    .ifBlank { partialSession.refreshToken }
+                val uid = json.optString("UID").ifBlank { partialSession.uid }
+                LoginResult.Success(
+                    ProtonSession(uid, accessToken, refreshToken, partialSession.username)
+                )
+            } catch (e: Exception) {
+                LoginResult.Error("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
+            }
+        }
+
+    /** POST /auth/refresh — new tokens from a refresh token. */
+    suspend fun refresh(session: ProtonSession): Result<ProtonSession> =
+        withContext(Dispatchers.IO) {
+            try {
+                val json = post(
+                    "$CORE_BASE/auth/refresh",
+                    JSONObject().apply {
+                        put("ResponseType", "token")
+                        put("GrantType", "refresh_token")
+                        put("RefreshToken", session.refreshToken)
+                        put("RedirectURI", "http://protonmail.ch")
+                    },
+                    session
+                )
+                val code = json.optInt("Code", -1)
+                if (code != 1000) {
+                    return@withContext Result.failure(
+                        IllegalStateException(codeErrorMessage(json))
+                    )
+                }
+                val accessToken = json.optString("AccessToken")
+                val refreshToken = json.optString("RefreshToken")
+                    .ifBlank { session.refreshToken }
+                val uid = json.optString("UID").ifBlank { session.uid }
+                if (accessToken.isBlank()) {
+                    return@withContext Result.failure(
+                        IllegalStateException("پروتون توکن تازه را نفرستاد")
+                    )
+                }
+                Result.success(ProtonSession(uid, accessToken, refreshToken, session.username))
+            } catch (e: Exception) {
+                Result.failure(
+                    IllegalStateException("تازه‌کردن نشست ممکن نشد: ${e.message ?: "خطای شبکه"}")
+                )
+            }
+        }
+
+    /** DELETE /auth — best effort; local tokens are cleared regardless. */
+    suspend fun logout(session: ProtonSession) {
+        withContext(Dispatchers.IO) {
+            try {
+                baseRequest("$CORE_BASE/auth", session)
+                    .delete()
+                    .build()
+                    .let { req -> http.newCall(req).execute().close() }
+            } catch (_: Exception) {
+                // Logout is best-effort: the local session is wiped anyway.
+            }
+        }
+    }
+
+    private companion object {
+        const val CORE_BASE = "https://api.proton.me"
+        const val APP_VERSION = "android-vpn@6.0.0"
+        const val USER_AGENT = "ProtonVPN/6.0.0 (Android)"
+    }
+}
