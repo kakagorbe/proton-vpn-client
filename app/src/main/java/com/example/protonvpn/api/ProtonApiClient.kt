@@ -65,6 +65,7 @@ sealed interface CertificateResult {
 class ProtonApiClient {
 
     private val http = OkHttpClient.Builder()
+        .dns(ProtonDns.dns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
