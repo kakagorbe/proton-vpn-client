@@ -10,7 +10,24 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.lazy.animateItemPlacement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -89,6 +106,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
@@ -124,10 +143,28 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background
                     ) {
-                        if (showAbout) {
-                            AboutScreen(onBack = { showAbout = false })
-                        } else {
-                            ProtonScreen(vm = vm, onOpenAbout = { showAbout = true })
+                        // Soft fade + slight slide when opening / closing About.
+                        AnimatedContent(
+                            targetState = showAbout,
+                            transitionSpec = {
+                                (fadeIn(animationSpec = tween(300, easing = FastOutSlowInEasing)) +
+                                    slideInVertically(
+                                        initialOffsetY = { it / 16 },
+                                        animationSpec = tween(300, easing = FastOutSlowInEasing)
+                                    )) togetherWith
+                                    (fadeOut(animationSpec = tween(200)) +
+                                        slideOutVertically(
+                                            targetOffsetY = { -it / 16 },
+                                            animationSpec = tween(200)
+                                        ))
+                            },
+                            label = "aboutSwitch"
+                        ) { about ->
+                            if (about) {
+                                AboutScreen(onBack = { showAbout = false })
+                            } else {
+                                ProtonScreen(vm = vm, onOpenAbout = { showAbout = true })
+                            }
                         }
                     }
                 }
@@ -231,22 +268,41 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
             }
         }
     ) { padding ->
-        when (tab) {
-            Tab.Servers -> ServersTab(
-                vm = vm,
-                state = state,
-                padding = padding,
-                showHelp = showHelp,
-                onToggleHelp = { showHelp = !showHelp },
-                onPickFile = { confPicker.launch(arrayOf("*/*")) },
-                onPaste = { showPasteDialog = true },
-                onConnectTapped = ::onConnectTapped
-            )
-            Tab.Accounts -> AccountsTab(
-                vm = vm,
-                state = state,
-                padding = padding
-            )
+        // Soft fade + slight slide when switching between Servers and Accounts.
+        AnimatedContent(
+            targetState = tab,
+            transitionSpec = {
+                (fadeIn(animationSpec = tween(300, easing = FastOutSlowInEasing)) +
+                    slideInVertically(
+                        initialOffsetY = { it / 12 },
+                        animationSpec = tween(300, easing = FastOutSlowInEasing)
+                    )) togetherWith
+                    (fadeOut(animationSpec = tween(200)) +
+                        slideOutVertically(
+                            targetOffsetY = { -it / 12 },
+                            animationSpec = tween(200)
+                        ))
+            },
+            label = "tabSwitch",
+            modifier = Modifier.padding(padding)
+        ) { currentTab ->
+            when (currentTab) {
+                Tab.Servers -> ServersTab(
+                    vm = vm,
+                    state = state,
+                    padding = PaddingValues(0.dp),
+                    showHelp = showHelp,
+                    onToggleHelp = { showHelp = !showHelp },
+                    onPickFile = { confPicker.launch(arrayOf("*/*")) },
+                    onPaste = { showPasteDialog = true },
+                    onConnectTapped = ::onConnectTapped
+                )
+                Tab.Accounts -> AccountsTab(
+                    vm = vm,
+                    state = state,
+                    padding = PaddingValues(0.dp)
+                )
+            }
         }
     }
 
@@ -441,6 +497,7 @@ private fun ServersTab(
         } else {
             items(state.filteredServers, key = { it.id }) { srv ->
                 ServerRow(
+                    modifier = Modifier.animateItemPlacement(),
                     server = srv,
                     isSelected = state.selectedServerId == srv.id,
                     onClick = { vm.selectServer(srv.id, manual = true) }
@@ -485,13 +542,18 @@ fun StatusCard(
     val connected = connection is VpnState.Connected
     val connecting = connection is VpnState.Connecting
 
+    // Theme-aware success colours (the old fixed light-green broke dark mode).
+    val darkTheme = isSystemInDarkTheme()
+    val successColor = if (darkTheme) Color(0xFF8BD9A4) else Color(0xFF1B7A3D)
+    val successContainer = if (darkTheme) Color(0xFF1C3A28) else Color(0xFFE6F4EA)
+
     val (title, subtitle, icon, tint) = when (val c = connection) {
         is VpnState.Connected -> Quadruple(
             "متصل",
             "متصل به ${c.label}" +
                 " • از ${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(c.sinceMs))}",
             Icons.Default.CheckCircle,
-            Color(0xFF1B7A3D)
+            successColor
         )
         VpnState.Connecting -> Quadruple(
             "در حال اتصال…",
@@ -513,19 +575,47 @@ fun StatusCard(
         )
     }
 
+    // Smooth colour glide when the connection state changes.
+    val animatedTint by animateColorAsState(
+        targetValue = tint,
+        animationSpec = tween(400),
+        label = "statusTint"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (connected) successContainer else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(400),
+        label = "statusCardColor"
+    )
+
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (connected) Color(0xFFE6F4EA) else MaterialTheme.colorScheme.surfaceVariant
-        )
+        colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(32.dp))
+                StatusIcon(icon = icon, tint = animatedTint, pulsing = connecting)
                 Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall)
+                AnimatedContent(
+                    targetState = title to subtitle,
+                    transitionSpec = {
+                        (fadeIn(animationSpec = tween(300, easing = FastOutSlowInEasing)) +
+                            slideInVertically(
+                                initialOffsetY = { it / 8 },
+                                animationSpec = tween(300, easing = FastOutSlowInEasing)
+                            )) togetherWith
+                            (fadeOut(animationSpec = tween(200)) +
+                                slideOutVertically(
+                                    targetOffsetY = { -it / 8 },
+                                    animationSpec = tween(200)
+                                ))
+                    },
+                    label = "statusText",
+                    modifier = Modifier.weight(1f)
+                ) { (animatedTitle, animatedSubtitle) ->
+                    Column {
+                        Text(animatedTitle, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Text(animatedSubtitle, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 if (connecting || state.isPreparingConnection) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp))
@@ -546,29 +636,41 @@ fun StatusCard(
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.height(12.dp))
+            val buttonLabel = when {
+                connected -> "قطع اتصال (${state.selectedServer?.name ?: ""})"
+                connecting || state.isPreparingConnection -> "در حال اتصال…"
+                else -> "اتصال به ${state.selectedServer?.name ?: "سرور"}"
+            }
+            val buttonColor by animateColorAsState(
+                targetValue = if (connected) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.primary,
+                animationSpec = tween(400),
+                label = "connectButtonColor"
+            )
             Button(
                 onClick = { if (connected) onDisconnect() else onConnectTapped() },
                 enabled = !connecting && !state.isPreparingConnection,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (connected) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.primary
-                )
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = ButtonDefaults.buttonColors(containerColor = buttonColor)
             ) {
-                Icon(
-                    if (connected) Icons.Default.Close else Icons.Default.VpnKey,
-                    contentDescription = null
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = when {
-                        connected -> "قطع اتصال (${state.selectedServer?.name ?: ""})"
-                        connecting || state.isPreparingConnection -> "در حال اتصال…"
-                        else -> "اتصال به ${state.selectedServer?.name ?: "سرور"}"
+                AnimatedContent(
+                    targetState = buttonLabel to connected,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(250)) togetherWith
+                            fadeOut(animationSpec = tween(200))
                     },
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                    label = "connectButtonLabel"
+                ) { (label, isConnected) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (isConnected) Icons.Default.Close else Icons.Default.VpnKey,
+                            contentDescription = null
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
             }
             if (!connected && !connecting) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -586,6 +688,49 @@ fun StatusCard(
                 )
             }
         }
+    }
+}
+
+/**
+ * Status icon with a gentle pulsing ring while the tunnel is connecting.
+ * Cheap on purpose: only alpha + scale on a border, no blur and no
+ * per-frame layout work, so it stays smooth on a low-end phone.
+ */
+@Composable
+private fun StatusIcon(icon: ImageVector, tint: Color, pulsing: Boolean) {
+    val pulse = rememberInfiniteTransition(label = "connectPulse")
+    val pulseScale by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.45f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulseScale"
+    )
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulseAlpha"
+    )
+    Box(contentAlignment = Alignment.Center) {
+        if (pulsing) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                        alpha = pulseAlpha
+                    }
+                    .border(2.dp, tint, CircleShape)
+            )
+        }
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(32.dp))
     }
 }
 
@@ -737,7 +882,12 @@ fun ServersHeaderCard(
 }
 
 @Composable
-fun ServerRow(server: ProtonServer, isSelected: Boolean, onClick: () -> Unit) {
+fun ServerRow(
+    modifier: Modifier = Modifier,
+    server: ProtonServer,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
     val ping = server.pingMs
     val pingLabel = when {
         ping == null -> "--"
@@ -756,12 +906,15 @@ fun ServerRow(server: ProtonServer, isSelected: Boolean, onClick: () -> Unit) {
         server.load < 80 -> Color(0xFFE65100)
         else -> Color.Red
     }
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(300),
+        label = "serverRowColor"
+    )
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { onClick() },
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceVariant
-        )
+        modifier = modifier.fillMaxWidth().clickable { onClick() },
+        colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -911,7 +1064,7 @@ private fun AccountsTab(
                                 keyboardType = KeyboardType.Password
                             )
                         )
-                        if (state.needs2fa) {
+                        AnimatedVisibility(visible = state.needs2fa) {
                             OutlinedTextField(
                                 value = twoFaCode,
                                 onValueChange = { twoFaCode = it },
@@ -923,9 +1076,9 @@ private fun AccountsTab(
                                 )
                             )
                         }
-                        if (state.loginError != null) {
+                        AnimatedVisibility(visible = state.loginError != null) {
                             Text(
-                                state.loginError!!,
+                                state.loginError ?: "",
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -943,17 +1096,30 @@ private fun AccountsTab(
                                 (state.needs2fa || password.isNotBlank()),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (state.isLoggingIn) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("در حال ورود…")
-                            } else if (state.needs2fa) {
-                                Text("تایید کد دومرحله‌ای")
-                            } else {
-                                Text("ورود")
+                            val loginLabel = when {
+                                state.isLoggingIn -> "در حال ورود…"
+                                state.needs2fa -> "تایید کد دومرحله‌ای"
+                                else -> "ورود"
+                            }
+                            AnimatedContent(
+                                targetState = loginLabel to state.isLoggingIn,
+                                transitionSpec = {
+                                    fadeIn(animationSpec = tween(250)) togetherWith
+                                        fadeOut(animationSpec = tween(200))
+                                },
+                                label = "loginButtonLabel"
+                            ) { (label, loggingIn) ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (loggingIn) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Text(label)
+                                }
                             }
                         }
                         Text(
