@@ -120,23 +120,24 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
     // session was not captured (e.g. Proton changed its storage
     // format). Tries once now and keeps trying briefly.
     val recheckCapture: () -> Unit = {
-        val view = webViewRef ?: return
-        showCaptureHelp = false
-        var attempts = 0
-        val loop = object : Runnable {
-            override fun run() {
-                if (captured.value) return
-                if (attempts >= 12) {
-                    showCaptureHelp = true
-                    return
+        webViewRef?.let { view ->
+            showCaptureHelp = false
+            var attempts = 0
+            val loop = object : Runnable {
+                override fun run() {
+                    if (captured.value) return
+                    if (attempts >= 12) {
+                        showCaptureHelp = true
+                        return
+                    }
+                    attempts++
+                    tryCapture(view)
+                    view.postDelayed(this, 2500)
                 }
-                attempts++
-                tryCapture(view)
-                view.postDelayed(this, 2500)
             }
+            tryCapture(view)
+            view.postDelayed(loop, 2500)
         }
-        tryCapture(view)
-        view.postDelayed(loop, 2500)
     }
 
     Scaffold(
