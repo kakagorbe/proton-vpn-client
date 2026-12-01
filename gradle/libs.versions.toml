@@ -32,5 +32,4 @@ bouncycastle-bcpg = { group = "org.bouncycastle", name = "bcpg-jdk18on", version
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
