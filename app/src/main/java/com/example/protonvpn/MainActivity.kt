@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -49,19 +50,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
@@ -72,7 +69,6 @@ import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -93,8 +89,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,12 +100,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -127,6 +125,7 @@ import com.example.protonvpn.ui.ProtonUiState
 import com.example.protonvpn.ui.ProtonViewModel
 import com.example.protonvpn.ui.theme.ProtonTheme
 import com.example.protonvpn.vpn.VpnState
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -229,28 +228,6 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
     }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("پروتون VPN", fontWeight = FontWeight.Bold)
-                        Text(
-                            "فقط پروتون • سرورهای رایگان",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onOpenAbout) {
-                        Icon(Icons.Default.Info, contentDescription = "درباره برنامه")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
-            )
-        },
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
@@ -295,7 +272,8 @@ fun ProtonScreen(vm: ProtonViewModel, onOpenAbout: () -> Unit) {
                     onToggleHelp = { showHelp = !showHelp },
                     onPickFile = { confPicker.launch(arrayOf("*/*")) },
                     onPaste = { showPasteDialog = true },
-                    onConnectTapped = ::onConnectTapped
+                    onConnectTapped = ::onConnectTapped,
+                    onOpenAbout = onOpenAbout
                 )
                 Tab.Accounts -> AccountsTab(
                     vm = vm,
@@ -348,7 +326,8 @@ private fun ServersTab(
     onToggleHelp: () -> Unit,
     onPickFile: () -> Unit,
     onPaste: () -> Unit,
-    onConnectTapped: () -> Unit
+    onConnectTapped: () -> Unit,
+    onOpenAbout: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
@@ -359,9 +338,14 @@ private fun ServersTab(
     ) {
         item { Spacer(modifier = Modifier.height(4.dp)) }
 
-        // ---- Status + connect ----
+        // ---- App head: brand + About (sample 3) ----
         item {
-            StatusCard(
+            AppHeadRow(onOpenAbout = onOpenAbout)
+        }
+
+        // ---- Hero + big circular connect button + stat chips (sample 3) ----
+        item {
+            LuxuryHero(
                 state = state,
                 onConnectTapped = onConnectTapped,
                 onDisconnect = { vm.disconnect() }
@@ -533,8 +517,41 @@ private fun ServersTab(
     }
 }
 
+// ---------------------------------------------------------------------
+// Servers tab hero — sample 3 "پروتون تیره لوکس": brand head, centred
+// status, big circular connect button with a purple glow, stat chips.
+// ---------------------------------------------------------------------
+
 @Composable
-fun StatusCard(
+private fun AppHeadRow(onOpenAbout: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Default.Shield,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(21.dp)
+        )
+        Spacer(modifier = Modifier.width(7.dp))
+        Column {
+            Text("Proton VPN", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+            Text(
+                "فقط پروتون • سرورهای رایگان",
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        IconButton(onClick = onOpenAbout) {
+            Icon(Icons.Default.Info, contentDescription = "درباره برنامه")
+        }
+    }
+}
+
+@Composable
+private fun LuxuryHero(
     state: ProtonUiState,
     onConnectTapped: () -> Unit,
     onDisconnect: () -> Unit
@@ -542,195 +559,63 @@ fun StatusCard(
     val connection = state.connectionState
     val connected = connection is VpnState.Connected
     val connecting = connection is VpnState.Connecting
+    val failed = connection is VpnState.Failed
 
-    // Dark-only success colours (the app has no light mode).
-    val successColor = Color(0xFF8BD9A4)
-    val successContainer = Color(0xFF17301F)
-
-    val (title, subtitle, icon, tint) = when (val c = connection) {
-        is VpnState.Connected -> Quadruple(
-            "متصل",
-            "متصل به ${c.label}" +
-                " • از ${SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(c.sinceMs))}",
-            Icons.Default.CheckCircle,
-            successColor
-        )
-        VpnState.Connecting -> Quadruple(
-            "در حال اتصال…",
-            "در حال برقراری تونل WireGuard",
-            Icons.Default.Refresh,
-            MaterialTheme.colorScheme.primary
-        )
-        is VpnState.Failed -> Quadruple(
-            "خطا در اتصال",
-            c.message,
-            Icons.Default.ErrorOutline,
-            MaterialTheme.colorScheme.error
-        )
-        VpnState.Disconnected -> Quadruple(
-            "قطع است",
-            "تونل VPN برقرار نیست؛ اینترنت تو از VPN رد نمی‌شود",
-            Icons.Default.PowerSettingsNew,
-            MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    val (title, subtitle) = when (val c = connection) {
+        is VpnState.Connected -> "متصل" to
+            "متصل به ${c.label} • از ${
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(c.sinceMs))
+            }"
+        VpnState.Connecting -> "در حال اتصال…" to "در حال برقراری تونل WireGuard"
+        is VpnState.Failed -> "خطا در اتصال" to c.message
+        VpnState.Disconnected -> "قطع است" to
+            "تونل VPN برقرار نیست؛ اینترنت تو از VPN رد نمی‌شود"
     }
 
-    // Smooth colour glide when the connection state changes.
-    val animatedTint by animateColorAsState(
-        targetValue = tint,
-        animationSpec = tween(400),
-        label = "statusTint"
-    )
-    val containerColor by animateColorAsState(
-        targetValue = if (connected) successContainer else MaterialTheme.colorScheme.surfaceVariant,
-        animationSpec = tween(400),
-        label = "statusCardColor"
-    )
-
-    // Dark luxury: a soft purple halo behind the status card.
-    // Plain alpha fill only — no blur, cheap to render.
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                MaterialTheme.shapes.medium
-            )
-            .padding(4.dp)
-    ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(
-                1.dp,
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                MaterialTheme.shapes.medium
-            ),
-        colors = CardDefaults.cardColors(containerColor = containerColor)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusIcon(icon = icon, tint = animatedTint, pulsing = connecting)
-                Spacer(modifier = Modifier.width(12.dp))
-                AnimatedContent(
-                    targetState = title to subtitle,
-                    transitionSpec = {
-                        (fadeIn(animationSpec = tween(300, easing = FastOutSlowInEasing)) +
-                            slideInVertically(
-                                initialOffsetY = { it / 8 },
-                                animationSpec = tween(300, easing = FastOutSlowInEasing)
-                            )) togetherWith
-                            (fadeOut(animationSpec = tween(200)) +
-                                slideOutVertically(
-                                    targetOffsetY = { -it / 8 },
-                                    animationSpec = tween(200)
-                                ))
-                    },
-                    label = "statusText",
-                    modifier = Modifier.weight(1f)
-                ) { (animatedTitle, animatedSubtitle) ->
-                    Column {
-                        Text(animatedTitle, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Text(animatedSubtitle, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (connecting || state.isPreparingConnection) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                }
-            }
-            if (state.wasConnectedBeforeRestart && !connected && !connecting) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    "دفعه قبل وصل بودی ولی برنامه بسته شد؛ برای اتصال دوباره دکمه را بزن",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                state.statusMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            val buttonLabel = when {
-                connected -> "قطع اتصال (${state.selectedServer?.name ?: ""})"
-                connecting || state.isPreparingConnection -> "در حال اتصال…"
-                else -> "اتصال به ${state.selectedServer?.name ?: "سرور"}"
-            }
-            val buttonColor by animateColorAsState(
-                targetValue = if (connected) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.primary,
-                animationSpec = tween(400),
-                label = "connectButtonColor"
-            )
-            // Dark luxury: soft purple glow behind the connect button.
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                        MaterialTheme.shapes.extraLarge
-                    )
-                    .padding(3.dp)
-            ) {
-            Button(
-                onClick = { if (connected) onDisconnect() else onConnectTapped() },
-                enabled = !connecting && !state.isPreparingConnection,
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = ButtonDefaults.buttonColors(containerColor = buttonColor)
-            ) {
-                AnimatedContent(
-                    targetState = buttonLabel to connected,
-                    transitionSpec = {
-                        fadeIn(animationSpec = tween(250)) togetherWith
-                            fadeOut(animationSpec = tween(200))
-                    },
-                    label = "connectButtonLabel"
-                ) { (label, isConnected) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            if (isConnected) Icons.Default.Close else Icons.Default.VpnKey,
-                            contentDescription = null
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            }
-            if (!connected && !connecting) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = when {
-                        !state.isLoggedIn -> "برای اتصال اول از تب «اکانت‌ها» وارد شو"
-                        !state.hasWgConfig -> "با زدن دکمه، کانفیگ خودکار ساخته می‌شود"
-                        state.selectedServer == null -> "اول یک سرور از لیست انتخاب کن"
-                        else -> "با زدن دکمه، تونل واقعی WireGuard ساخته می‌شود"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
+    // Live connection timer (UI only): ticks once a second while connected.
+    val sinceMs = (connection as? VpnState.Connected)?.sinceMs ?: 0L
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(connected) {
+        if (connected) {
+            while (true) {
+                delay(1000)
+                nowMs = System.currentTimeMillis()
             }
         }
     }
-    }
-}
+    val timerText = if (connected) formatElapsed(nowMs - sinceMs) else "—"
 
-/**
- * Status icon with a gentle pulsing ring while the tunnel is connecting.
- * Cheap on purpose: only alpha + scale on a border, no blur and no
- * per-frame layout work, so it stays smooth on a low-end phone.
- */
-@Composable
-private fun StatusIcon(icon: ImageVector, tint: Color, pulsing: Boolean) {
+    // Colours glide when the connection state changes.
+    val buttonFill by animateColorAsState(
+        targetValue = if (connected) Color(0xFF0F2C22) else Color(0xFF171231),
+        animationSpec = tween(400),
+        label = "luxuryButtonFill"
+    )
+    val buttonBorder by animateColorAsState(
+        targetValue = if (connected) Color(0xFF1FD68F) else Color(0xFF6D4AFF),
+        animationSpec = tween(400),
+        label = "luxuryButtonBorder"
+    )
+    val buttonTextColor by animateColorAsState(
+        targetValue = if (connected) Color(0xFF7DF0C2) else Color(0xFFC9BAFF),
+        animationSpec = tween(400),
+        label = "luxuryButtonText"
+    )
+    val glowColor = if (connected) Color(0xFF1FD68F) else Color(0xFF6D4AFF)
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (connected) 0.95f else 0.35f,
+        animationSpec = tween(600),
+        label = "heroGlow"
+    )
+    val density = LocalDensity.current
+    val glowRadius = with(density) { 125.dp.toPx() }
+
+    // Pulsing ring while the tunnel is connecting (alpha + scale only —
+    // cheap, same pattern as the old status icon).
     val pulse = rememberInfiniteTransition(label = "connectPulse")
     val pulseScale by pulse.animateFloat(
         initialValue = 1f,
-        targetValue = 1.45f,
+        targetValue = 1.35f,
         animationSpec = infiniteRepeatable(
             animation = tween(1200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
@@ -746,24 +631,279 @@ private fun StatusIcon(icon: ImageVector, tint: Color, pulsing: Boolean) {
         ),
         label = "pulseAlpha"
     )
-    Box(contentAlignment = Alignment.Center) {
-        if (pulsing) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .graphicsLayer {
-                        scaleX = pulseScale
-                        scaleY = pulseScale
-                        alpha = pulseAlpha
-                    }
-                    .border(2.dp, tint, CircleShape)
+
+    val buttonLabel = when {
+        connected -> "قطع اتصال"
+        connecting || state.isPreparingConnection -> "در حال اتصال"
+        else -> "اتصال"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // ---- Status line + subtitle (centred, like the sample) ----
+        AnimatedContent(
+            targetState = title to subtitle,
+            transitionSpec = {
+                (fadeIn(animationSpec = tween(300, easing = FastOutSlowInEasing)) +
+                    slideInVertically(
+                        initialOffsetY = { it / 8 },
+                        animationSpec = tween(300, easing = FastOutSlowInEasing)
+                    )) togetherWith
+                    (fadeOut(animationSpec = tween(200)) +
+                        slideOutVertically(
+                            targetOffsetY = { -it / 8 },
+                            animationSpec = tween(200)
+                        ))
+            },
+            label = "statusText"
+        ) { (animatedTitle, animatedSubtitle) ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(connected = connected, connecting = connecting, failed = failed)
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(animatedTitle, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                }
+                Spacer(modifier = Modifier.height(5.dp))
+                Text(
+                    animatedSubtitle,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFF9A8FC7),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        if (state.wasConnectedBeforeRestart && !connected && !connecting) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "دفعه قبل وصل بودی ولی برنامه بسته شد؛ برای اتصال دوباره دکمه را بزن",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center
             )
         }
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(32.dp))
+        if (state.statusMessage.isNotBlank() && state.statusMessage != "آماده") {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                state.statusMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // ---- Purple glow + big circular connect button (sample 3) ----
+        Box(
+            modifier = Modifier.size(250.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                glowColor.copy(alpha = 0.5f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            radius = glowRadius
+                        )
+                    )
+            )
+            if (connecting) {
+                Box(
+                    modifier = Modifier
+                        .size(142.dp)
+                        .graphicsLayer {
+                            scaleX = pulseScale
+                            scaleY = pulseScale
+                            alpha = pulseAlpha
+                        }
+                        .border(2.dp, buttonBorder, CircleShape)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(142.dp)
+                    .shadow(
+                        elevation = 34.dp,
+                        shape = CircleShape,
+                        ambientColor = glowColor.copy(alpha = 0.45f),
+                        spotColor = glowColor.copy(alpha = 0.45f)
+                    )
+                    .clip(CircleShape)
+                    .background(buttonFill)
+                    .border(1.5.dp, buttonBorder, CircleShape)
+                    .clickable(
+                        enabled = !connecting && !state.isPreparingConnection
+                    ) { if (connected) onDisconnect() else onConnectTapped() },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.PowerSettingsNew,
+                        contentDescription = null,
+                        tint = buttonTextColor,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    AnimatedContent(
+                        targetState = buttonLabel,
+                        transitionSpec = {
+                            fadeIn(animationSpec = tween(250)) togetherWith
+                                fadeOut(animationSpec = tween(200))
+                        },
+                        label = "connectButtonLabel"
+                    ) { label ->
+                        Text(
+                            label,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = buttonTextColor,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // ---- Stat chips: time / ping / down / up (sample 3) ----
+        StatChips(state = state, timerText = timerText)
+
+        if (!connected && !connecting) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = when {
+                    !state.isLoggedIn -> "برای اتصال اول از تب «اکانت‌ها» وارد شو"
+                    !state.hasWgConfig -> "با زدن دکمه، کانفیگ خودکار ساخته می‌شود"
+                    state.selectedServer == null -> "اول یک سرور از لیست انتخاب کن"
+                    else -> "با زدن دکمه، تونل واقعی WireGuard ساخته می‌شود"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+/** Status dot (sample 3): green + halo when connected, blinking amber while connecting. */
+@Composable
+private fun StatusDot(connected: Boolean, connecting: Boolean, failed: Boolean) {
+    val dotColor = when {
+        connected -> Color(0xFF1FD68F)
+        connecting -> Color(0xFFF5A623)
+        failed -> MaterialTheme.colorScheme.error
+        else -> Color(0xFFB6B3C9)
+    }
+    val blink = rememberInfiniteTransition(label = "dotBlink")
+    val blinkAlpha by blink.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(700, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dotBlinkAlpha"
+    )
+    Box(contentAlignment = Alignment.Center) {
+        if (connected) {
+            Box(
+                modifier = Modifier
+                    .size(17.dp)
+                    .clip(CircleShape)
+                    .background(dotColor.copy(alpha = 0.18f))
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+                .graphicsLayer { alpha = if (connecting) blinkAlpha else 1f }
+        )
+    }
+}
+
+/** The four pill chips under the connect button (sample 3). */
+@Composable
+private fun StatChips(state: ProtonUiState, timerText: String) {
+    val connected = state.connectionState is VpnState.Connected
+    val pingText = state.selectedServer?.pingMs?.let { "$it ms" } ?: "—"
+    val chips = listOf(
+        "زمان" to if (connected) timerText else "—",
+        "پینگ" to pingText,
+        "↓" to if (connected) formatSpeed(state.rxBps) else "—",
+        "↑" to if (connected) formatSpeed(state.txBps) else "—"
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center
+    ) {
+        chips.forEachIndexed { index, (label, value) ->
+            if (index > 0) Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(
+                        1.dp,
+                        Color(0xFFA78BFF).copy(alpha = 0.28f),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .padding(horizontal = 13.dp, vertical = 6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, fontSize = 11.sp, color = Color(0xFFCBBFFB))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        value,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatElapsed(ms: Long): String {
+    val totalSeconds = (ms / 1000).coerceAtLeast(0)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+private fun formatSpeed(bytesPerSecond: Long): String {
+    return when {
+        bytesPerSecond < 1024 -> "$bytesPerSecond B/s"
+        bytesPerSecond < 1024 * 1024 ->
+            String.format(Locale.US, "%.1f KB/s", bytesPerSecond / 1024.0)
+        else ->
+            String.format(Locale.US, "%.1f MB/s", bytesPerSecond / 1024.0 / 1024.0)
+    }
+}
+
+/** "NL" -> 🇳🇱 (regional indicator symbols). */
+private fun flagEmoji(countryCode: String): String {
+    val code = countryCode.trim().uppercase(Locale.US)
+    if (code.length != 2 || code.any { it !in 'A'..'Z' }) return "🏳️"
+    val base = 0x1F1E6
+    val chars = code.flatMap { ch -> Character.toChars(base + (ch - 'A')).toList() }.toCharArray()
+    return String(chars)
+}
 
 @Composable
 fun WgConfigCard(
@@ -845,71 +985,69 @@ fun ServersHeaderCard(
     onRefresh: () -> Unit,
     onPing: () -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("سرورهای رایگان پروتون", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        "${state.servers.size} سرور",
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
+    // Sample 3: no card — a small section title, then the two actions.
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "سرورهای منتخب",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFF9A8FC7),
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "${state.servers.size} سرور",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (state.lastRefreshLabel.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                state.lastRefreshLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onRefresh,
+                enabled = !state.isLoadingServers,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("دریافت سرورهای جدید")
             }
-            if (state.lastRefreshLabel.isNotEmpty()) {
-                Text(
-                    state.lastRefreshLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            OutlinedButton(
+                onClick = onPing,
+                enabled = !state.isMeasuringPing && state.servers.isNotEmpty(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Default.Speed, contentDescription = null)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("گرفتن پینگ")
             }
+        }
+        if (state.isMeasuringPing) {
             Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onRefresh,
-                    enabled = !state.isLoadingServers,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("دریافت سرورهای جدید")
-                }
-                OutlinedButton(
-                    onClick = onPing,
-                    enabled = !state.isMeasuringPing && state.servers.isNotEmpty(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Speed, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("گرفتن پینگ")
-                }
-            }
-            if (state.isMeasuringPing) {
-                Spacer(modifier = Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = { if (state.pingTotal > 0) state.pingProgress.toFloat() / state.pingTotal else 0f },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "پینگ: ${state.pingProgress} از ${state.pingTotal}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (state.isLoadingServers) {
-                Spacer(modifier = Modifier.height(10.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
+            LinearProgressIndicator(
+                progress = { if (state.pingTotal > 0) state.pingProgress.toFloat() / state.pingTotal else 0f },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "پینگ: ${state.pingProgress} از ${state.pingTotal}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (state.isLoadingServers) {
+            Spacer(modifier = Modifier.height(10.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
     }
 }
-
 @Composable
 fun ServerRow(
     modifier: Modifier = Modifier,
@@ -924,7 +1062,7 @@ fun ServerRow(
         else -> "$ping ms"
     }
     // Dark-only colours: soft green / amber / red that stay readable on the
-    // near-black luxury surfaces (the old fixed greens were too dark).
+    // near-black luxury surfaces.
     val pingColor = when {
         ping == null -> Color(0xFF9A94AE)
         ping < 0L -> Color(0xFFFF8A80)
@@ -937,86 +1075,65 @@ fun ServerRow(
         server.load < 80 -> Color(0xFFFFB74D)
         else -> Color(0xFFFF8A80)
     }
+    // Sample 3: bordered rows on a faint white fill; selected = purple
+    // border + purple tint. No card, no IP, no load % text — the bar
+    // (and its colour) carries the load, like the sample.
     val containerColor by animateColorAsState(
-        targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceVariant,
+        targetValue = if (isSelected) Color(0xFF6D4AFF).copy(alpha = 0.14f)
+        else Color.White.copy(alpha = 0.03f),
         animationSpec = tween(300),
         label = "serverRowColor"
     )
-    Card(
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) Color(0xFFA78BFF).copy(alpha = 0.55f)
+        else Color.White.copy(alpha = 0.05f),
+        animationSpec = tween(300),
+        label = "serverRowBorder"
+    )
+    Row(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
             .clickable { onClick() }
-            .then(
-                if (isSelected) Modifier.border(
-                    1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                    MaterialTheme.shapes.medium
-                ) else Modifier
-            ),
-        colors = CardDefaults.cardColors(containerColor = containerColor)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(flagEmoji(server.countryCode), fontSize = 19.sp)
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(server.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text(
+                listOfNotNull(
+                    server.countryName.takeIf { it.isNotBlank() },
+                    server.city.takeIf { it.isNotBlank() }
+                ).joinToString(" • "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(pingLabel, color = pingColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            Spacer(modifier = Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .width(52.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color(0xFF7F78B4).copy(alpha = 0.25f))
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        server.countryCode.uppercase(),
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontSize = 13.sp
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(server.name, fontWeight = FontWeight.Bold)
-                        if (isSelected) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = "انتخاب شده",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        "${server.countryName}${if (server.city.isNotBlank()) " • ${server.city}" else ""}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(pingLabel, color = pingColor, fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "بار سرور ${server.load}٪",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.width(84.dp)
-                )
-                LinearProgressIndicator(
-                    progress = { server.load.coerceIn(0, 100) / 100f },
-                    color = loadColor,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    server.ip,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace
+                        .height(4.dp)
+                        .fillMaxWidth(server.load.coerceIn(0, 100) / 100f)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(loadColor)
                 )
             }
         }
     }
 }
-
 // ---------------------------------------------------------------------
 // Accounts tab — login, logout, account info, two-account switching.
 // Nothing about servers or connect lives here.
