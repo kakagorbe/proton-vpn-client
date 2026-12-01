@@ -9,11 +9,11 @@ import java.util.Base64
 import org.bouncycastle.bcpg.ArmoredInputStream
 import org.bouncycastle.crypto.generators.BCrypt
 import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.openpgp.PGPKeyRingCollection
+import org.bouncycastle.openpgp.PGPPublicKeyRingCollection
 import org.bouncycastle.openpgp.PGPObjectFactory
 import org.bouncycastle.openpgp.PGPSignatureList
 import org.bouncycastle.openpgp.PGPUtil
-import org.bouncycastle.openpgp.jcajce.JcaKeyFingerprintCalculator
+import org.bouncycastle.openpgp.operator.jcajce.JcaKeyFingerprintCalculator
 import org.bouncycastle.openpgp.operator.jcajce.JcaPGPContentVerifierBuilderProvider
 
 /**
@@ -153,19 +153,55 @@ object Srp {
     }
 
     /**
+     * bcrypt base64 decode (the "./A-Za-z0-9" alphabet, no padding) —
+     * inverse of [bcryptBase64Encode]. 22 chars decode to exactly 16 bytes.
+     */
+    fun bcryptBase64Decode(encoded: String): ByteArray {
+        fun idx(c: Char): Int {
+            val i = BCRYPT_ALPHABET.indexOf(c)
+            require(i >= 0) { "کاراکتر نامعتبر در salt bcrypt" }
+            return i
+        }
+        val out = ByteArray(encoded.length * 6 / 8)
+        var off = 0
+        var i = 0
+        while (i < encoded.length) {
+            val c1 = idx(encoded[i++])
+            val c2 = idx(encoded[i++])
+            out[off++] = ((c1 shl 2) or (c2 shr 4)).toByte()
+            if (i >= encoded.length) break
+            val c3 = idx(encoded[i++])
+            out[off++] = (((c2 and 0x0f) shl 4) or (c3 shr 2)).toByte()
+            if (i >= encoded.length) break
+            val c4 = idx(encoded[i++])
+            out[off++] = (((c3 and 0x03) shl 6) or c4).toByte()
+        }
+        return out.copyOf(off)
+    }
+
+    /**
      * go-srp `bcryptHash`: bcrypt with "$2y$10$" and the given 22-char
      * encoded salt. Returns the full 60-char bcrypt string as bytes.
      * Passwords longer than 72 bytes are truncated first — Go's bcrypt
      * rejects them outright, and real Proton passwords are never longer.
+     *
+     * BouncyCastle's BCrypt has no `hashPassword` (that is jBCrypt's API),
+     * so the salt is decoded to its 16 raw bytes, hashed with
+     * `BCrypt.generate` (cost 10, 23 raw bytes out) and the 60-char
+     * "$2y$10$<salt22><hash31>" string is built by hand.
      */
     fun bcryptHash(password: ByteArray, encodedSalt22: String): ByteArray {
         require(encodedSalt22.length == 22) {
             "طول salt برای bcrypt باید ۲۲ کاراکتر باشد، ولی ${encodedSalt22.length} است"
         }
-        val saltString = "\$2y\$10\$$encodedSalt22"
+        val saltBytes = bcryptBase64Decode(encodedSalt22)
+        require(saltBytes.size == 16) {
+            "طول salt برای bcrypt باید ۱۶ بایت باشد"
+        }
         val pw = if (password.size > 72) password.copyOf(72) else password
-        return BCrypt.hashPassword(pw, saltString.toByteArray(Charsets.UTF_8))
-            .toByteArray(Charsets.UTF_8)
+        val hashed = BCrypt.generate(pw, saltBytes, 10)
+        val full = "\$2y\$10\$$encodedSalt22" + bcryptBase64Encode(hashed)
+        return full.toByteArray(Charsets.UTF_8)
     }
 
     private fun cleanUserName(userName: String): String =
@@ -255,7 +291,7 @@ object Srp {
             val keyIn = PGPUtil.getDecoderStream(
                 ByteArrayInputStream(MODULUS_PUBKEY.toByteArray(Charsets.UTF_8))
             )
-            val keyRings = PGPKeyRingCollection(keyIn, JcaKeyFingerprintCalculator())
+            val keyRings = PGPPublicKeyRingCollection(keyIn, JcaKeyFingerprintCalculator())
             val pubKey = keyRings.keyRings.next().publicKeys.next()
             // 4) Verify.
             sig.init(
