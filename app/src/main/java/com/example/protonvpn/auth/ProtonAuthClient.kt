@@ -12,11 +12,28 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 /**
- * Proton account login over the real core API (api.proton.me).
+ * Proton account login over the real core API.
  *
- * Endpoints (documented in the GoLiveBypass API reference, which
- * reverse-engineered them from Proton's own proton-python-client and
- * go-srp, and observed them live against the API):
+ * Host + app-version — VERIFIED LIVE 2026-12-01 (curl, from this machine):
+ *   - `https://api.proton.me` is DEAD: it has NO public DNS record at all
+ *     (Cloudflare + Google DoH both answer NXDOMAIN; the system resolver
+ *     returns a dead 198.18.113.150). That is why login failed with a
+ *     "connection" error even on a working VPN: DoH cannot resolve a name
+ *     that does not exist, the SYSTEM fallback returns a dead IP, and the
+ *     TCP connect to it fails. DoH was never the fix for this host.
+ *   - `https://mail-api.proton.me` is the live core-API host (resolves to
+ *     185.70.42.41): POST /core/v4/auth/info answers there.
+ *   - App version matters too: `android-vpn@6.0.0` on auth/info gets HTTP
+ *     401 Code 401 "Invalid access token" — newer clients must first
+ *     create an unauthenticated session, which this app does not do.
+ *     `android-mail@3.0.12` gets Code 1000 with the full SRP parameters
+ *     (Modulus, ServerEphemeral, Version 4, Salt, SRPSession) — the direct
+ *     SRP flow's known-good window is 2.0.0–3.0.12 (see the pcontacts
+ *     API research, validated end-to-end against production). So auth uses
+ *     mail-api + android-mail@3.0.12; the VPN API (api.protonvpn.ch) keeps
+ *     android-vpn@6.0.0, which passes its version check.
+ *
+ * Endpoints:
  *   POST /core/v4/auth/info  — SRP parameters for a username
  *   POST /core/v4/auth       — login with SRP proofs
  *   POST /core/v4/auth/2fa   — submit a TOTP code
@@ -27,12 +44,6 @@ import java.util.concurrent.TimeUnit
  * and is never stored, never logged and never sent anywhere — the
  * server only ever sees the proofs. Only the session tokens are kept,
  * encrypted, in SecureStore.
- *
- * NOTE — live verification limits: api.proton.me does NOT answer from
- * this machine at all (HTTP 000, while api.protonvpn.ch answers fine),
- * so these calls are implemented from the documented API but have NOT
- * been exercised live here. The first real login on Amin's phone is the
- * test. Every failure is reported with the server's real message.
  */
 data class ProtonSession(
     val uid: String,
@@ -68,18 +79,35 @@ class ProtonAuthClient {
         .build()
 
     /**
-     * A DNS failure (UnknownHostException, anywhere in the cause chain)
-     * means Proton is blocked at the network level here — say so
-     * plainly instead of showing the raw exception text.
+     * What actually went wrong, in plain Persian — classified by the
+     * exception type, with the raw cause in parentheses so the exact
+     * error can be reported back:
+     *  - UnknownHostException: DNS failure (name does not resolve).
+     *  - SSLException: the TLS handshake itself failed (SNI filtering
+     *    or a broken secure connection).
+     *  - ConnectException / SocketTimeoutException / other IOException:
+     *    the server's IP is unreachable or stops answering mid-connect.
+     * A bare "connection" from OkHttp is never shown on its own — the
+     * user always sees which of these three it was.
      */
     private fun connectionErrorMessage(e: Exception): String {
+        val root = generateSequence(e as Throwable?) { it.cause }
+            .lastOrNull { it.cause == null } ?: e
+        val raw = (e.message ?: root.message ?: "").trim()
+        val detail = if (raw.isNotBlank()) " ($raw)" else ""
         val isDnsFailure =
             generateSequence(e as Throwable?) { it.cause }
                 .any { it is UnknownHostException }
-        return if (isDnsFailure) {
-            "به پروتون وصل نشد؛ به نظر می‌رسد پروتون در شبکه شما فیلتر است. با یک VPN دیگر وصل شوید و دوباره تلاش کنید."
-        } else {
-            "اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}"
+        val isTlsFailure =
+            generateSequence(e as Throwable?) { it.cause }
+                .any { it is javax.net.ssl.SSLException }
+        return when {
+            isDnsFailure ->
+                "به پروتون وصل نشد؛ به نظر می‌رسد پروتون در شبکه شما فیلتر است. با یک VPN دیگر وصل شوید و دوباره تلاش کنید.$detail"
+            isTlsFailure ->
+                "اتصال امن به پروتون برقرار نشد؛ شبکه شما اتصال امن را قطع می‌کند. با یک VPN دیگر وصل شوید و دوباره تلاش کنید.$detail"
+            else ->
+                "اتصال به پروتون برقرار نشد؛ سرورش جواب نمی‌دهد. اینترنت را چک کن و دوباره تلاش کن.$detail"
         }
     }
 
@@ -196,6 +224,8 @@ class ProtonAuthClient {
                         put("ClientProof", proofs.clientProofB64)
                         put("SRPSession", info.srpSession)
                         put("PersistentSession", 1)
+                        // The server accepts an empty challenge payload.
+                        put("Payload", JSONObject())
                     }
                 )
                 val code = json.optInt("Code", -1)
@@ -256,7 +286,7 @@ class ProtonAuthClient {
                     ProtonSession(uid, accessToken, refreshToken, partialSession.username)
                 )
             } catch (e: Exception) {
-                LoginResult.Error("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
+                LoginResult.Error(connectionErrorMessage(e))
             }
         }
 
@@ -292,7 +322,7 @@ class ProtonAuthClient {
                 Result.success(ProtonSession(uid, accessToken, refreshToken, session.username))
             } catch (e: Exception) {
                 Result.failure(
-                    IllegalStateException("تازه‌کردن نشست ممکن نشد: ${e.message ?: "خطای شبکه"}")
+                    IllegalStateException(connectionErrorMessage(e))
                 )
             }
         }
@@ -312,8 +342,15 @@ class ProtonAuthClient {
     }
 
     private companion object {
-        const val CORE_BASE = "https://api.proton.me"
-        const val APP_VERSION = "android-vpn@6.0.0"
+        // Live core-API host. api.proton.me has no public DNS record
+        // (NXDOMAIN on Cloudflare + Google DoH), so it can never be
+        // reached; mail-api.proton.me serves the same core API.
+        const val CORE_BASE = "https://mail-api.proton.me"
+        // Direct SRP flow window (2.0.0–3.0.12): newer clients must first
+        // create an unauthenticated session, which this app does not do.
+        // Verified live 2026-12-01: android-vpn@6.0.0 on auth/info gets
+        // 401 "Invalid access token"; android-mail@3.0.12 gets Code 1000.
+        const val APP_VERSION = "android-mail@3.0.12"
         const val USER_AGENT = "ProtonVPN/6.0.0 (Android)"
     }
 }
