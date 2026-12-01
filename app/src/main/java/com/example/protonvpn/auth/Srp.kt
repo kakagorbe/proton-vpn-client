@@ -1,12 +1,10 @@
 package com.example.protonvpn.auth
 
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
-import org.bouncycastle.bcpg.ArmoredInputStream
 import org.bouncycastle.crypto.generators.BCrypt
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.openpgp.PGPPublicKeyRingCollection
@@ -271,19 +269,45 @@ object Srp {
      */
     fun verifyAndDecodeModulus(signedModulus: String): ByteArray {
         try {
-            // 1) The clear text (the base64 modulus line).
-            val armoredIn = ArmoredInputStream(
-                ByteArrayInputStream(signedModulus.toByteArray(Charsets.UTF_8))
-            )
-            val textOut = ByteArrayOutputStream()
-            val buf = ByteArray(1024)
-            var read: Int
-            while (armoredIn.read(buf).also { read = it } >= 0) {
-                textOut.write(buf, 0, read)
+            // The server's modulus is a PGP clear-signed message:
+            //   -----BEGIN PGP SIGNED MESSAGE-----
+            //   Hash: SHA256
+            //   <base64 modulus line>
+            //   -----BEGIN PGP SIGNATURE-----
+            //   ...
+            // It must be split STRUCTURALLY. It CANNOT be parsed by
+            // reading the clear text out of an ArmoredInputStream and
+            // then reading the signature from the same stream: BC 1.81's
+            // ArmoredInputStream.read() flows straight past the end of
+            // the clear text into the decoded signature bytes (verified
+            // live against the real server response with the real 1.81
+            // jars), so the text comes back polluted with binary
+            // signature data and the signature object is never found —
+            // that was the "امضای modulus پیدا نشد" login error.
+            val normalized = signedModulus.replace("\r\n", "\n")
+            val sigMarker = "-----BEGIN PGP SIGNATURE-----"
+            val sigStart = normalized.indexOf(sigMarker)
+            if (sigStart < 0) {
+                throw IllegalStateException("امضای modulus پیدا نشد")
             }
-            val text = textOut.toByteArray()
-            // 2) The detached signature that follows the text.
-            val pgpFact = PGPObjectFactory(armoredIn, JcaKeyFingerprintCalculator())
+            val head = normalized.substring(0, sigStart)
+            val sigArmor = normalized.substring(sigStart)
+            // 1) The clear text is after the armor headers' blank line.
+            val blank = head.indexOf("\n\n")
+            if (blank < 0) {
+                throw IllegalStateException("امضای modulus پیدا نشد")
+            }
+            val b64 = head.substring(blank + 2).filter { !it.isWhitespace() }
+            if (b64.isEmpty()) {
+                throw IllegalStateException("امضای modulus پیدا نشد")
+            }
+            // 2) The signature block, parsed on its own.
+            val pgpFact = PGPObjectFactory(
+                PGPUtil.getDecoderStream(
+                    ByteArrayInputStream(sigArmor.toByteArray(Charsets.UTF_8))
+                ),
+                JcaKeyFingerprintCalculator()
+            )
             val sigList = pgpFact.nextObject() as? PGPSignatureList
                 ?: throw IllegalStateException("امضای modulus پیدا نشد")
             val sig = sigList[0]
@@ -293,18 +317,19 @@ object Srp {
             )
             val keyRings = PGPPublicKeyRingCollection(keyIn, JcaKeyFingerprintCalculator())
             val pubKey = keyRings.keyRings.next().publicKeys.next()
-            // 4) Verify.
+            // 4) Verify. The signature covers the base64 line with NO
+            // trailing newline (verified live: LF and CRLF both fail
+            // verification, the bare line passes).
             sig.init(
                 JcaPGPContentVerifierBuilderProvider()
                     .setProvider(BouncyCastleProvider()),
                 pubKey
             )
-            sig.update(text)
+            sig.update(b64.toByteArray(Charsets.UTF_8))
             if (!sig.verify()) {
                 throw IllegalStateException("امضای modulus پروتون تایید نشد")
             }
             // 5) The signed text is the base64 modulus.
-            val b64 = String(text, Charsets.UTF_8).trim()
             val modulus = Base64.getDecoder().decode(b64)
             require(modulus.size == BYTE_LENGTH) {
                 "طول modulus پروتون غیرمنتظره است (${modulus.size} بایت)"
