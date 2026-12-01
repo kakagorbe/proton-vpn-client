@@ -1,62 +1,32 @@
 package com.example.protonvpn.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-// Official Proton brand purple — the single accent colour of the app.
-private val ProtonPurple = Color(0xFF6D4AFF)
-private val ProtonPurpleDark = Color(0xFF9D8CFF)
-private val ProtonPurpleContainer = Color(0xFFE7DEFF)
-private val ProtonPurpleContainerDark = Color(0xFF3B2A7A)
+// Official Proton brand purple (#6D4AFF) — the single accent colour of the
+// app, used here in its brighter dark-mode form.
+private val ProtonPurpleDark = Color(0xFFA394FF)
+private val ProtonPurpleContainerDark = Color(0xFF43307F)
 
-// Light mode: clean white surfaces with a soft lavender-grey depth,
-// like the official Proton app.
-private val LightBackground = Color(0xFFFBFBFD)
-private val LightSurface = Color(0xFFFFFFFF)
-private val LightSurfaceVariant = Color(0xFFF1EFF7)
-private val LightSurfaceContainerLow = Color(0xFFF6F4FA)
-private val LightSurfaceContainerHigh = Color(0xFFEAE7F2)
-private val LightOnSurface = Color(0xFF1B1820)
-private val LightOnSurfaceVariant = Color(0xFF5E5A6E)
-private val LightOutline = Color(0xFFD9D4E6)
-
-// Dark mode: deep dark surfaces with a purple tint, like the official app.
-private val DarkBackground = Color(0xFF17141F)
-private val DarkSurface = Color(0xFF211D31)
-private val DarkSurfaceVariant = Color(0xFF2E2942)
-private val DarkSurfaceContainerLow = Color(0xFF1E1A2C)
-private val DarkSurfaceContainerHigh = Color(0xFF322C47)
-private val DarkOnSurface = Color(0xFFF0EDF7)
-private val DarkOnSurfaceVariant = Color(0xFFC3BED6)
-private val DarkOutline = Color(0xFF4A4362)
-
-private val LightColors = lightColorScheme(
-    primary = ProtonPurple,
-    onPrimary = Color.White,
-    primaryContainer = ProtonPurpleContainer,
-    onPrimaryContainer = Color(0xFF2A1A66),
-    secondary = ProtonPurple,
-    onSecondary = Color.White,
-    secondaryContainer = ProtonPurpleContainer,
-    onSecondaryContainer = Color(0xFF2A1A66),
-    background = LightBackground,
-    onBackground = LightOnSurface,
-    surface = LightSurface,
-    onSurface = LightOnSurface,
-    surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = LightOnSurfaceVariant,
-    surfaceContainerLow = LightSurfaceContainerLow,
-    surfaceContainerHigh = LightSurfaceContainerHigh,
-    outline = LightOutline,
-    error = Color(0xFFB3261E)
-)
+// DARK ONLY — Amin does not like light mode at all, so the app is always
+// dark, whatever the phone's system setting is. There is no light scheme.
+// This is the luxury dark Proton look (sample 3, "پروتون تیره لوکس"):
+// very deep, near-black surfaces with a subtle purple tint, crisp
+// lavender-white text, and a brighter purple accent that reads as a soft
+// glow around the status card and the connect button.
+private val DarkBackground = Color(0xFF0C0913)
+private val DarkSurface = Color(0xFF171224)
+private val DarkSurfaceVariant = Color(0xFF251D3A)
+private val DarkSurfaceContainerLow = Color(0xFF110D1B)
+private val DarkSurfaceContainerHigh = Color(0xFF2C2344)
+private val DarkOnSurface = Color(0xFFF6F3FF)
+private val DarkOnSurfaceVariant = Color(0xFFC8C1DE)
+private val DarkOutline = Color(0xFF50476B)
 
 private val DarkColors = darkColorScheme(
     primary = ProtonPurpleDark,
@@ -91,11 +61,11 @@ private val ProtonShapes = Shapes(
 
 @Composable
 fun ProtonTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
+    // Always the luxury dark scheme — never follows the system setting.
     MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
+        colorScheme = DarkColors,
         shapes = ProtonShapes,
         content = content
     )
