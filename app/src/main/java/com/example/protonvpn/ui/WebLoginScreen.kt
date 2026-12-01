@@ -238,6 +238,12 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                 // Chrome when the "wv" / "Version/4.0"
                                 // markers are gone.
                                 userAgentString = chromeLikeUa(ctx)
+                                // Fit the page to the phone screen the way
+                                // Chrome does: respect the viewport tag and
+                                // zoom out so the whole login form lands
+                                // inside the visible area instead of off-screen.
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
                             }
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance()
@@ -408,6 +414,10 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                                 mixedContentMode =
                                                     WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                                 userAgentString = chromeLikeUa(view.context)
+                                                // Same fit-to-screen as the main view,
+                                                // so popups (hCaptcha) are visible too.
+                                                useWideViewPort = true
+                                                loadWithOverviewMode = true
                                             }
                                             CookieManager.getInstance()
                                                 .setAcceptThirdPartyCookies(this, true)
