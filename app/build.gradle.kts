@@ -11,10 +11,23 @@ android {
         applicationId = "com.example.protonvpn"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    // Fixed debug keystore (app/debug.keystore, standard public debug
+    // passwords android/android) so every Actions build signs with the
+    // SAME key — a fresh APK then installs over the previous one instead
+    // of failing with "package conflicts". This is NOT the release key.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
         }
     }
 
