@@ -10,10 +10,10 @@ plugins {
 // SAME key — a fresh APK then installs over the previous one instead
 // of failing with "package conflicts". Standard public debug
 // passwords android/android — this is NOT the release key.
-if (file("app/debug.keystore.b64").exists()) {
-    file("app/debug.keystore").writeBytes(
+if (file("debug.keystore.b64").exists()) {
+    file("debug.keystore").writeBytes(
         Base64.getDecoder().decode(
-            file("app/debug.keystore.b64").readText().trim()
+            file("debug.keystore.b64").readText().trim()
         )
     )
 }
