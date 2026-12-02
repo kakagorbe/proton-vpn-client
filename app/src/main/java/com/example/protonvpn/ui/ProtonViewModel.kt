@@ -17,6 +17,7 @@ import com.example.protonvpn.api.CertKeyResult
 import com.example.protonvpn.api.CertificateResult
 import com.example.protonvpn.api.LogicalResult
 import com.example.protonvpn.api.ProtonApiClient
+import com.example.protonvpn.api.ProtonCookieApi
 import com.example.protonvpn.auth.LoginResult
 import com.example.protonvpn.auth.ProtonAuthClient
 import com.example.protonvpn.auth.ProtonSession
@@ -413,6 +414,76 @@ class ProtonViewModel(
         }
     }
 
+    /**
+     * Web login, cookie mode (1.0.14): the token handover failed, so
+     * this account lives on the web session cookies instead of Bearer
+     * tokens. Username + servers come from the hidden-WebView
+     * transport ([ProtonCookieApi]); the account is stored with no
+     * tokens ([StoredAccount.isWebCookie]) and its server list is
+     * used exactly like a token account's. SRP/token accounts are
+     * untouched. The screen watches the same state signals as the
+     * token path (servers + active account = ready, loginError =
+     * failed), so one outcome watcher serves both paths.
+     */
+    fun loginWithWebCookie(uid: String) {
+        if (_uiState.value.isLoggingIn) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoggingIn = true, loginError = null, needs2fa = false) }
+            val username = ProtonCookieApi.fetchUsername(uid).getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "اکانت پروتون"
+            when (val result = ProtonCookieApi.fetchServers(uid)) {
+                is ProtonCookieApi.CookieServersResult.Success -> {
+                    val slotId = secureStore.saveAccount(
+                        StoredAccount("", username, uid, "", "", isWebCookie = true)
+                    )
+                    if (slotId == null) {
+                        _uiState.update {
+                            it.copy(
+                                isLoggingIn = false,
+                                loginError = "حداکثر ۲ اکانت می‌شود داشت؛ اول یکی را حذف کن"
+                            )
+                        }
+                        return@launch
+                    }
+                    secureStore.setActiveAccountId(slotId)
+                    refreshAccountState()
+                    _uiState.update {
+                        it.copy(
+                            isLoggingIn = false,
+                            needs2fa = false,
+                            loginError = null,
+                            apiAuthRequired = false,
+                            statusMessage = "وارد شدی ($username) — در حال دریافت سرورها…"
+                        )
+                    }
+                    applyServersResult(result.servers)
+                }
+                is ProtonCookieApi.CookieServersResult.AuthRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoggingIn = false,
+                            loginError = "نشست پروتون معتبر نیست — دوباره وارد شو"
+                        )
+                    }
+                }
+                is ProtonCookieApi.CookieServersResult.NetworkError -> {
+                    _uiState.update {
+                        it.copy(isLoggingIn = false, loginError = result.message)
+                    }
+                }
+                is ProtonCookieApi.CookieServersResult.Unknown -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoggingIn = false,
+                            loginError = "خطا از پروتون: ${result.message}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun onLoginSuccess(session: ProtonSession) {
         viewModelScope.launch {
             val existing = secureStore.getAccountByUid(session.uid)
@@ -563,6 +634,15 @@ class ProtonViewModel(
         }
     }
 
+    /**
+     * Expire the web session cookies (used when the old web session
+     * turned out dead: the login page then shows the form again
+     * instead of a stale logged-in state).
+     */
+    fun forgetWebSession() {
+        expireWebAuthCookies()
+    }
+
     fun clearLoginError() {
         _uiState.update { it.copy(loginError = null) }
     }
@@ -581,6 +661,41 @@ class ProtonViewModel(
                 _uiState.update { it.copy(isLoadingServers = true, serversError = null) }
             }
             var account = activeStoredAccount()
+            // 1.0.14: a cookie (web) account has no Bearer token — its
+            // server list comes from the web session cookies, through
+            // the hidden-WebView transport.
+            if (account?.isWebCookie == true) {
+                when (val cookieResult = ProtonCookieApi.fetchServers(account.uid)) {
+                    is ProtonCookieApi.CookieServersResult.Success ->
+                        applyServersResult(cookieResult.servers)
+                    is ProtonCookieApi.CookieServersResult.AuthRequired -> {
+                        secureStore.removeAccount(account.id)
+                        refreshAccountState()
+                        _uiState.update {
+                            it.copy(
+                                isLoadingServers = false,
+                                apiAuthRequired = true,
+                                statusMessage = "نشست ${account.username} منقضی شد؛ دوباره وارد شو",
+                                serversError = "نشست پروتون منقضی شد — دوباره وارد شو"
+                            )
+                        }
+                    }
+                    is ProtonCookieApi.CookieServersResult.NetworkError -> {
+                        _uiState.update {
+                            it.copy(isLoadingServers = false, serversError = cookieResult.message)
+                        }
+                    }
+                    is ProtonCookieApi.CookieServersResult.Unknown -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingServers = false,
+                                serversError = "خطا از پروتون: ${cookieResult.message}"
+                            )
+                        }
+                    }
+                }
+                return@launch
+            }
             var result = api.fetchFreeServers(account?.accessToken, account?.uid)
             if (result is LogicalResult.AuthRequired && account != null) {
                 // Token may have expired — refresh once and retry.
@@ -618,29 +733,7 @@ class ProtonViewModel(
                 }
             }
             when (result) {
-                is LogicalResult.Success -> {
-                    val oldPings = _uiState.value.servers
-                        .mapNotNull { s -> s.pingMs?.let { s.id to it } }.toMap()
-                    val merged = result.servers.map { srv ->
-                        oldPings[srv.id]?.let { srv.copy(pingMs = it) } ?: srv
-                    }
-                    store.saveServers(merged)
-                    _uiState.update { state ->
-                        val selected = state.selectedServerId
-                            ?.takeIf { id -> merged.any { s -> s.id == id } }
-                            ?: if (state.autoSelect) bestServer(merged)?.id else null
-                        state.copy(
-                            servers = merged,
-                            isLoadingServers = false,
-                            serversError = null,
-                            apiAuthRequired = false,
-                            selectedServerId = selected,
-                            lastRefreshLabel = formatRefresh(System.currentTimeMillis()),
-                            statusMessage = "${merged.size} سرور رایگان پروتون لود شد"
-                        )
-                    }
-                    selectedId()?.let { store.saveSelectedId(it) }
-                }
+                is LogicalResult.Success -> applyServersResult(result.servers)
                 LogicalResult.AuthRequired -> {
                     _uiState.update {
                         it.copy(
@@ -673,6 +766,35 @@ class ProtonViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Shared Success handling for both server sources (Bearer token
+     * and cookie mode): keep measured pings, persist the list, pick
+     * the selected/auto server, update the state.
+     */
+    private fun applyServersResult(servers: List<ProtonServer>) {
+        val oldPings = _uiState.value.servers
+            .mapNotNull { s -> s.pingMs?.let { s.id to it } }.toMap()
+        val merged = servers.map { srv ->
+            oldPings[srv.id]?.let { srv.copy(pingMs = it) } ?: srv
+        }
+        store.saveServers(merged)
+        _uiState.update { state ->
+            val selected = state.selectedServerId
+                ?.takeIf { id -> merged.any { s -> s.id == id } }
+                ?: if (state.autoSelect) bestServer(merged)?.id else null
+            state.copy(
+                servers = merged,
+                isLoadingServers = false,
+                serversError = null,
+                apiAuthRequired = false,
+                selectedServerId = selected,
+                lastRefreshLabel = formatRefresh(System.currentTimeMillis()),
+                statusMessage = "${merged.size} سرور رایگان پروتون لود شد"
+            )
+        }
+        selectedId()?.let { store.saveSelectedId(it) }
     }
 
     fun measurePings() {
@@ -962,6 +1084,41 @@ class ProtonViewModel(
         val now = System.currentTimeMillis()
         var keys = secureStore.getWgKeys(account.id)
         if (keys == null || keys.expiresAtMs < now + 5 * 60 * 1000L) {
+            if (account.isWebCookie) {
+                // 1.0.14: a cookie account has no server-generated EC
+                // key — the keypair is generated on the phone and
+                // registered with the web session (their client's flow).
+                val local = try {
+                    WireGuardAutoConfig.generateLocalKeys()
+                } catch (e: Exception) {
+                    return AutoConfigResult.Error(
+                        "ساخت کلید ممکن نشد: ${e.message ?: e.javaClass.simpleName}"
+                    )
+                }
+                val certResult = ProtonCookieApi.registerKey(
+                    account.uid, server, local.ed25519PublicB64
+                )
+                if (certResult is ProtonCookieApi.CookieCertResult.Error) {
+                    return AutoConfigResult.Error(
+                        "ثبت گواهی در پروتون نشد: ${certResult.message}"
+                    )
+                }
+                certResult as ProtonCookieApi.CookieCertResult.Success
+                val expiresAtMs = if (certResult.expiresAtSec > 0) {
+                    certResult.expiresAtSec * 1000L
+                } else {
+                    now + 7 * 24 * 3600 * 1000L
+                }
+                keys = StoredWgKeys(
+                    ecPrivateBody = local.seedB64,
+                    ecPublicBody = local.ed25519PublicB64,
+                    x25519Private = local.x25519PrivateB64,
+                    serialNumber = "",
+                    expiresAtMs = expiresAtMs,
+                    certificatePem = null
+                )
+                secureStore.saveWgKeys(account.id, keys)
+            } else {
             // Fresh keypair + certificate registration.
             val keyResult = api.fetchCertificateKey(account.accessToken, account.uid)
             if (keyResult is CertKeyResult.Error) {
@@ -996,6 +1153,7 @@ class ProtonViewModel(
                 certificatePem = certResult.certificatePem
             )
             secureStore.saveWgKeys(account.id, keys)
+            }
         }
         val confText = try {
             WireGuardAutoConfig.buildConfig(keys.x25519Private, server)
