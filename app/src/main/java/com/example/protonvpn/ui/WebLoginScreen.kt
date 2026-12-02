@@ -59,8 +59,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.protonvpn.auth.WEB_LOGIN_URL
+import com.example.protonvpn.auth.WEB_LOGIN_URL_VPN
 import com.example.protonvpn.auth.WEB_SESSION_JS
 import com.example.protonvpn.auth.parseWebSessionResult
+import com.example.protonvpn.auth.readWebAuthUids
 
 /**
  * Login through Proton's own page, inside the app.
@@ -118,6 +120,22 @@ import com.example.protonvpn.auth.parseWebSessionResult
  * (takeLast(3)) and shown, so the real boot error — if any — stayed
  * hidden. Now the last 10 console errors are all shown, plus the
  * current page URL, so the actual boot failure can be seen.
+ *
+ * 1.0.11 — fallback login page + cookie polling (technique from a
+ * working free Proton client):
+ *  - A second login page (account.protonvpn.com/downloads, the
+ *    WireGuard section) is offered when the proton.me SPA stays
+ *    white; it is a much lighter page and boots where the SPA does
+ *    not. protonvpn.com is now allowed to stay in this WebView.
+ *  - Session detection also polls CookieManager for a new AUTH-<uid>
+ *    cookie every poll tick: a UID that was not there before the
+ *    page loaded means the user logged in, even if the storage
+ *    scraping cannot read the tokens yet.
+ *  - Cookies/storage are NO LONGER wiped on every open: the wipe
+ *    destroyed the previous web session each time (and could land
+ *    after the fresh login). Wiping now only happens on the explicit
+ *    "other account" action, sequenced through the wipe callback
+ *    before the reload.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -138,6 +156,12 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
     val captured = remember { mutableStateOf(false) }
     val vmRef = rememberUpdatedState(vm)
     val onCloseRef = rememberUpdatedState(onClose)
+    // 1.0.11: the login page currently loaded (proton.me or the
+    // protonvpn.com fallback) — the "other account" wipe reloads this one.
+    var currentLoginUrl by remember { mutableStateOf(WEB_LOGIN_URL) }
+    // 1.0.11: web-session UIDs that existed BEFORE this screen loaded.
+    // A UID that appears later means the user just logged in here.
+    val initialAuthUids = remember { readWebAuthUids() }
 
     // Closes (and destroys) a popup window opened by the page, e.g.
     // the hCaptcha challenge. The state is cleared first so the
@@ -194,6 +218,38 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
         }
     }
 
+    // 1.0.11: load another login page in the same WebView (the
+    // protonvpn.com fallback). Resets the error state; onPageStarted
+    // resets the watchdog counter.
+    val loadLoginPage: (String) -> Unit = { url ->
+        webViewRef?.let { view ->
+            pageError = null
+            pageLoading = true
+            showCaptureHelp = false
+            currentLoginUrl = url
+            view.loadUrl(url)
+        }
+    }
+
+    // 1.0.11: "log in as a different account": wipe the web session
+    // and reload the current login page. The wipe is sequenced
+    // through removeAllCookies' callback BEFORE the reload, so it
+    // can never land after (and kill) the fresh login — the old code
+    // wiped on every open with a null callback and raced the load.
+    val wipeForOtherAccount: () -> Unit = {
+        webViewRef?.let { view ->
+            view.stopLoading()
+            pageError = null
+            pageLoading = true
+            showCaptureHelp = false
+            CookieManager.getInstance().removeAllCookies {
+                WebStorage.getInstance().deleteAllData()
+                view.clearCache(true)
+                view.post { view.loadUrl(currentLoginUrl) }
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -226,6 +282,11 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
             )
+            Row(modifier = Modifier.padding(horizontal = 14.dp)) {
+                OutlinedButton(onClick = wipeForOtherAccount) {
+                    Text("ورود با اکانت دیگر")
+                }
+            }
             if (webViewVersion != null) {
                 Text(
                     "نسخه WebView گوشی: $webViewVersion",
@@ -281,6 +342,12 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                             // Counts consecutive watchdog checks that saw
                             // no login form; reset on every new page load.
                             var watchdogBad = 0
+                            // 1.0.11: set once a new AUTH-<uid> cookie is
+                            // seen (the user logged in here) — the
+                            // watchdog must not report "blank page" for a
+                            // logged-in page, and the cookie poll below
+                            // fires only once per login.
+                            var cookieLoginSeen = false
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView,
@@ -302,6 +369,8 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     val host = uri.host.orEmpty()
                                     val staysInApp = host == "proton.me" ||
                                         host.endsWith(".proton.me") ||
+                                        host == "protonvpn.com" ||
+                                        host.endsWith(".protonvpn.com") ||
                                         host == "protonmail.com" ||
                                         host.endsWith(".protonmail.com") ||
                                         host == "hcaptcha.com" ||
@@ -364,7 +433,13 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     // successful login) but no session was
                                     // captured, the capture itself must
                                     // have failed — offer a manual re-check.
-                                    val leftLogin = url != null && !url.contains("/login")
+                                    // 1.0.11: only for the proton.me flow —
+                                    // the fallback page never contains
+                                    // /login, and its post-login state is
+                                    // owned by the cookie poll instead.
+                                    val leftLogin = url != null &&
+                                        !url.contains("/login") &&
+                                        currentLoginUrl.contains("/login")
                                     if (leftLogin) {
                                         view.postDelayed({
                                             if (!captured.value && pageError == null) {
@@ -476,12 +551,14 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     }
                                 }
                             }
-                            // Fresh browser login every time: drop any
-                            // previous web session so a second account
-                            // really gets its own login page.
-                            CookieManager.getInstance().removeAllCookies(null)
-                            WebStorage.getInstance().deleteAllData()
-                            clearCache(true)
+                            // 1.0.11: NO wipe here anymore. Wiping on
+                            // every open destroyed the previous web
+                            // session each time (a second account could
+                            // never reuse it, and the async wipe could
+                            // land after the fresh login). Wiping now
+                            // only happens on the explicit "other
+                            // account" action, sequenced through its
+                            // callback.
                             // Load exactly once: the factory must never run
                             // a second load (e.g. if the view is ever
                             // recreated), or the SPA would restart its
@@ -508,6 +585,24 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     }
                                     attempts++
                                     tryCapture(self)
+                                    // 1.0.11: cookie poll — a new AUTH-<uid>
+                                    // cookie means the user logged in on
+                                    // this page even if the storage scrape
+                                    // cannot read the tokens yet. Try the
+                                    // capture right now; if the tokens
+                                    // still do not come out, offer the
+                                    // manual re-check instead of sitting
+                                    // silent.
+                                    if (!cookieLoginSeen) {
+                                        val uids = readWebAuthUids()
+                                        if (uids.any { it !in initialAuthUids }) {
+                                            cookieLoginSeen = true
+                                            tryCapture(self)
+                                            self.postDelayed({
+                                                if (!captured.value) showCaptureHelp = true
+                                            }, 5000)
+                                        }
+                                    }
                                     self.postDelayed(this, 2500)
                                 }
                             }
@@ -542,7 +637,9 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     "}catch(e){return 'error'}})()"
                             val watchdog = object : Runnable {
                                 override fun run() {
-                                    if (captured.value || pageError != null) return
+                                    // 1.0.11: a logged-in page has no login
+                                    // form either — never report it blank.
+                                    if (captured.value || pageError != null || cookieLoginSeen) return
                                     self.evaluateJavascript(watchdogStateJs) { raw ->
                                         if (captured.value || pageError != null) return@evaluateJavascript
                                         val state = raw?.trim()?.trim('"').orEmpty()
@@ -621,6 +718,10 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(onClick = { webViewRef?.reload() }) {
                             Text("تلاش دوباره")
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(onClick = { loadLoginPage(WEB_LOGIN_URL_VPN) }) {
+                            Text("تلاش با صفحه دیگر پروتون")
                         }
                     }
                 }
