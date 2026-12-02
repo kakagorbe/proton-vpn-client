@@ -136,6 +136,7 @@ import com.example.protonvpn.ui.AccountInfo
 import com.example.protonvpn.ui.ProtonUiState
 import com.example.protonvpn.ui.ProtonViewModel
 import com.example.protonvpn.ui.WebLoginScreen
+import com.example.protonvpn.api.WebViewApiTransport
 import com.example.protonvpn.ui.theme.ProtonTheme
 import com.example.protonvpn.vpn.VpnState
 import kotlinx.coroutines.delay
@@ -146,6 +147,11 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 1.0.11: hidden WebView API transport (last resort when OkHttp
+        // cannot reach Proton): its 1x1 invisible WebView lives on this
+        // activity's content view. Attaching is idempotent — rotation
+        // re-attaches the same view.
+        WebViewApiTransport.attach(this)
         setContent {
             val vm: ProtonViewModel = viewModel(factory = ProtonViewModel.Factory(application))
             var showAbout by rememberSaveable { mutableStateOf(false) }
