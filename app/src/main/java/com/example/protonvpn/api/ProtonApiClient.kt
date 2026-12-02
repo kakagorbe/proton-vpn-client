@@ -35,6 +35,12 @@ import java.util.concurrent.TimeUnit
  *   GET  /vpn/v1/certificate/key/EC  — server-generated EC keypair
  *   POST /vpn/v1/certificate         — register the public key
  * These two are also NOT verified live here yet.
+ *
+ * 1.0.11 — every call runs the reachability ladder
+ * ([ProtonReachability.executeLadder]): direct OkHttp, then
+ * direct-IP with pinned SNI, then the hidden-WebView transport
+ * (web session cookies on account.protonvpn.com). The parsing
+ * below is unchanged — only how the (status, body) arrives.
  */
 sealed interface LogicalResult {
     data class Success(val servers: List<ProtonServer>) : LogicalResult
@@ -124,34 +130,36 @@ class ProtonApiClient {
             accessToken, uid
         )
         try {
-            http.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (body.isBlank()) {
-                    return@withContext LogicalResult.NetworkError("پاسخ خالی از سرور پروتون")
+            val (status, body) = ProtonReachability.executeLadder(
+                http, request, uid,
+                "https://account.protonvpn.com", "/api",
+                WebViewApiTransport.WEB_API_APP_VERSION
+            )
+            if (body.isBlank()) {
+                return@withContext LogicalResult.NetworkError("پاسخ خالی از سرور پروتون")
+            }
+            val json = try {
+                JSONObject(body)
+            } catch (_: Exception) {
+                return@withContext LogicalResult.Unknown(
+                    status,
+                    "پاسخ پروتون قابل خواندن نبود"
+                )
+            }
+            val code = json.optInt("Code", -1)
+            when {
+                status == 401 || code == 401 -> LogicalResult.AuthRequired
+                code == 5003 -> LogicalResult.UnsupportedAppVersion
+                code == 1000 -> {
+                    val list = parseLogicalServers(json)
+                        .filter { it.tier == 0 }
+                        .sortedWith(compareBy({ it.countryCode }, { it.name }))
+                    LogicalResult.Success(list)
                 }
-                val json = try {
-                    JSONObject(body)
-                } catch (_: Exception) {
-                    return@withContext LogicalResult.Unknown(
-                        response.code,
-                        "پاسخ پروتون قابل خواندن نبود"
-                    )
-                }
-                val code = json.optInt("Code", -1)
-                when {
-                    response.code == 401 || code == 401 -> LogicalResult.AuthRequired
-                    code == 5003 -> LogicalResult.UnsupportedAppVersion
-                    code == 1000 -> {
-                        val list = parseLogicalServers(json)
-                            .filter { it.tier == 0 }
-                            .sortedWith(compareBy({ it.countryCode }, { it.name }))
-                        LogicalResult.Success(list)
-                    }
-                    else -> LogicalResult.Unknown(
-                        code,
-                        json.optString("Error", "خطای نامشخص از پروتون (کد $code)")
-                    )
-                }
+                else -> LogicalResult.Unknown(
+                    code,
+                    json.optString("Error", "خطای نامشخص از پروتون (کد $code)")
+                )
             }
         } catch (e: Exception) {
             LogicalResult.NetworkError("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
@@ -171,29 +179,31 @@ class ProtonApiClient {
                 "https://api.protonvpn.ch/vpn/v1/certificate/key/EC",
                 accessToken, uid
             )
-            http.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                val json = try {
-                    JSONObject(body)
-                } catch (_: Exception) {
-                    return@withContext CertKeyResult.Error("پاسخ پروتون قابل خواندن نبود")
-                }
-                val code = json.optInt("Code", -1)
-                if (code != 1000) {
-                    return@withContext CertKeyResult.Error(errorText(json))
-                }
-                val privatePem = json.optString("PrivateKey")
-                val publicPem = json.optString("PublicKey")
-                if (privatePem.isBlank() || publicPem.isBlank()) {
-                    return@withContext CertKeyResult.Error(
-                        "پروتون کلید را نفرستاد — دوباره تلاش کن"
-                    )
-                }
-                CertKeyResult.Success(
-                    privateKeyBody = WireGuardAutoConfig.pemBody(privatePem),
-                    publicKeyBody = WireGuardAutoConfig.pemBody(publicPem)
+            val (_, body) = ProtonReachability.executeLadder(
+                http, request, uid,
+                "https://account.protonvpn.com", "/api",
+                WebViewApiTransport.WEB_API_APP_VERSION
+            )
+            val json = try {
+                JSONObject(body)
+            } catch (_: Exception) {
+                return@withContext CertKeyResult.Error("پاسخ پروتون قابل خواندن نبود")
+            }
+            val code = json.optInt("Code", -1)
+            if (code != 1000) {
+                return@withContext CertKeyResult.Error(errorText(json))
+            }
+            val privatePem = json.optString("PrivateKey")
+            val publicPem = json.optString("PublicKey")
+            if (privatePem.isBlank() || publicPem.isBlank()) {
+                return@withContext CertKeyResult.Error(
+                    "پروتون کلید را نفرستاد — دوباره تلاش کن"
                 )
             }
+            CertKeyResult.Success(
+                privateKeyBody = WireGuardAutoConfig.pemBody(privatePem),
+                publicKeyBody = WireGuardAutoConfig.pemBody(publicPem)
+            )
         } catch (e: Exception) {
             CertKeyResult.Error("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
         }
@@ -229,34 +239,36 @@ class ProtonApiClient {
                 "https://api.protonvpn.ch/vpn/v1/certificate",
                 accessToken, uid, body
             )
-            http.newCall(request).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                val json = try {
-                    JSONObject(text)
-                } catch (_: Exception) {
-                    return@withContext CertificateResult.Error("پاسخ پروتون قابل خواندن نبود")
-                }
-                val code = json.optInt("Code", -1)
-                if (code != 1000) {
-                    return@withContext CertificateResult.Error(errorText(json))
-                }
-                val serial = json.optString("SerialNumber")
-                if (serial.isBlank()) {
-                    return@withContext CertificateResult.Error(
-                        "پروتون گواهی را ثبت نکرد — دوباره تلاش کن"
-                    )
-                }
-                val grantedExpirySec = json.optLong("ExpirationTime", 0L)
-                CertificateResult.Success(
-                    serialNumber = serial,
-                    certificatePem = json.optString("Certificate").ifBlank { null },
-                    expiresAtMs = if (grantedExpirySec > 0) {
-                        grantedExpirySec * 1000L
-                    } else {
-                        expiresAtSeconds * 1000L
-                    }
+            val (_, text) = ProtonReachability.executeLadder(
+                http, request, uid,
+                "https://account.protonvpn.com", "/api",
+                WebViewApiTransport.WEB_API_APP_VERSION
+            )
+            val json = try {
+                JSONObject(text)
+            } catch (_: Exception) {
+                return@withContext CertificateResult.Error("پاسخ پروتون قابل خواندن نبود")
+            }
+            val code = json.optInt("Code", -1)
+            if (code != 1000) {
+                return@withContext CertificateResult.Error(errorText(json))
+            }
+            val serial = json.optString("SerialNumber")
+            if (serial.isBlank()) {
+                return@withContext CertificateResult.Error(
+                    "پروتون گواهی را ثبت نکرد — دوباره تلاش کن"
                 )
             }
+            val grantedExpirySec = json.optLong("ExpirationTime", 0L)
+            CertificateResult.Success(
+                serialNumber = serial,
+                certificatePem = json.optString("Certificate").ifBlank { null },
+                expiresAtMs = if (grantedExpirySec > 0) {
+                    grantedExpirySec * 1000L
+                } else {
+                    expiresAtSeconds * 1000L
+                }
+            )
         } catch (e: Exception) {
             CertificateResult.Error("اتصال به پروتون برقرار نشد: ${e.message ?: "خطای شبکه"}")
         }
