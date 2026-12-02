@@ -15,6 +15,14 @@ import org.json.JSONObject
  *   the first). Each account keeps ONLY its session tokens
  *   (uid / access token / refresh token) — the account PASSWORD is
  *   never stored anywhere, it only exists inside the login call.
+ *   A cookie (web) account (1.0.14) keeps NO tokens at all: it lives
+ *   on the web session cookies in the WebView, and its API calls go
+ *   through the hidden-WebView transport instead of Bearer auth.
+ * - Per-account WireGuard credentials from the API (EC keypair bodies,
+ *   derived X25519 private key, certificate serial + expiry). For a
+ *   cookie account the "EC bodies" hold the locally generated key
+ *   material instead: ecPrivateBody is the 32-byte seed (base64),
+ *   ecPublicBody the Ed25519 public key (base64).
  * - Per-account WireGuard credentials from the API (EC keypair bodies,
  *   derived X25519 private key, certificate serial + expiry).
  * - The active WireGuard .conf slot (manual import or auto-generated)
@@ -28,7 +36,13 @@ data class StoredAccount(
     val username: String,
     val uid: String,
     val accessToken: String,
-    val refreshToken: String
+    val refreshToken: String,
+    /**
+     * 1.0.14: a web (cookie) account — no Bearer tokens; its API
+     * calls go through the hidden-WebView transport with the web
+     * session cookies. SRP/token accounts keep this false.
+     */
+    val isWebCookie: Boolean = false
 )
 
 data class StoredWgKeys(
@@ -69,9 +83,10 @@ class SecureStore(context: Context) {
                     username = o.optString("username"),
                     uid = o.optString("uid"),
                     accessToken = o.optString("accessToken"),
-                    refreshToken = o.optString("refreshToken")
+                    refreshToken = o.optString("refreshToken"),
+                    isWebCookie = o.optBoolean("isWebCookie", false)
                 )
-            }.filter { it.id.isNotBlank() && it.accessToken.isNotBlank() }
+            }.filter { it.id.isNotBlank() && (it.accessToken.isNotBlank() || it.isWebCookie) }
         } catch (_: Exception) {
             emptyList()
         }
@@ -130,6 +145,7 @@ class SecureStore(context: Context) {
                     put("uid", a.uid)
                     put("accessToken", a.accessToken)
                     put("refreshToken", a.refreshToken)
+                    put("isWebCookie", a.isWebCookie)
                 }
             )
         }
