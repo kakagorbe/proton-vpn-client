@@ -2,7 +2,9 @@ package com.example.protonvpn.vpn
 
 import com.example.protonvpn.model.ProtonServer
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Base64
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 
 /**
  * Automatic WireGuard config from the Proton API — no manual .conf.
@@ -41,6 +43,50 @@ object WireGuardAutoConfig {
         val der = Base64.getDecoder().decode(pemBodyB64)
         require(der.size >= 32) { "کلید خصوصی EC کوتاه‌تر از حد انتظار است" }
         val seed = der.copyOfRange(der.size - 32, der.size)
+        return x25519PrivateKeyFromSeed(seed)
+    }
+
+    /**
+     * Locally generated keys for a cookie (web) account (1.0.14):
+     * their client generates the keypair on the phone instead of
+     * asking the server for one. One 32-byte random seed drives
+     * both halves — the Ed25519 public key (base64) is what gets
+     * registered with Proton, and the X25519 private key is the
+     * standard SHA-512(seed)-clamped derivation, the same math as
+     * [x25519PrivateKeyFromEcPemBody]. BouncyCastle (already a
+     * dependency) does the Ed25519 part; no vendored TweetNaCl, no
+     * copied code. The seed is stored encrypted with the rest of
+     * the account's keys, never in plain text.
+     */
+    data class LocalWgKeys(
+        /** The 32 random seed bytes, base64. */
+        val seedB64: String,
+        /** Ed25519 public key, base64 — registered with Proton. */
+        val ed25519PublicB64: String,
+        /** X25519 private key, base64 — the WireGuard private key. */
+        val x25519PrivateB64: String
+    )
+
+    /** Fresh random seed -> both keys. */
+    fun generateLocalKeys(): LocalWgKeys {
+        val seed = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        return keysFromSeed(seed)
+    }
+
+    /** Both keys from a 32-byte seed. */
+    fun keysFromSeed(seed: ByteArray): LocalWgKeys {
+        require(seed.size == 32) { "seed باید ۳۲ بایت باشد" }
+        val public = Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
+        val encoder = Base64.getEncoder()
+        return LocalWgKeys(
+            seedB64 = encoder.encodeToString(seed),
+            ed25519PublicB64 = encoder.encodeToString(public),
+            x25519PrivateB64 = x25519PrivateKeyFromSeed(seed)
+        )
+    }
+
+    /** X25519 private key (base64) from a 32-byte seed. */
+    fun x25519PrivateKeyFromSeed(seed: ByteArray): String {
         val hash = MessageDigest.getInstance("SHA-512").digest(seed)
         val clamped = hash.copyOfRange(0, 32)
         clamped[0] = (clamped[0].toInt() and 0xf8).toByte()
