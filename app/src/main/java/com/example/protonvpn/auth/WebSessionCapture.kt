@@ -1,5 +1,6 @@
 package com.example.protonvpn.auth
 
+import android.webkit.CookieManager
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -38,6 +39,48 @@ import org.json.JSONTokener
  * (SecureStore).
  */
 const val WEB_LOGIN_URL = "https://account.proton.me/login"
+
+/**
+ * Second login page: Proton VPN's own downloads page (WireGuard
+ * section). Their free client logs in here, not on the proton.me
+ * SPA — this page is much lighter and boots in a WebView where the
+ * SPA shell can stay white. Used as the fallback when the proton.me
+ * page never shows the form, and as the page the hidden API
+ * transport loads.
+ */
+const val WEB_LOGIN_URL_VPN = "https://account.protonvpn.com/downloads#wireguard-configuration"
+
+/** Cookie URLs the web session lives under (their client reads these). */
+const val WEB_COOKIE_URL_VPN = "https://account.protonvpn.com/api/"
+const val WEB_COOKIE_URL_ME = "https://account.proton.me/api/"
+
+/**
+ * The web session's identity is the AUTH-<uid> cookie (one per
+ * logged-in account) on the two cookie URLs above. Their client
+ * polls exactly this: a UID that was not there before the page
+ * loaded means the user just logged in. The cookie carries no
+ * tokens — it is only a detector; the tokens still come from the
+ * storage scraping ([WEB_SESSION_JS]).
+ */
+fun parseAuthCookieUids(cookieHeader: String?): Set<String> {
+    if (cookieHeader.isNullOrBlank()) return emptySet()
+    return cookieHeader.split(";")
+        .map { it.trim().substringBefore("=", "") }
+        .filter { it.startsWith("AUTH-") && it.length > 5 }
+        .map { it.removePrefix("AUTH-") }
+        .toSet()
+}
+
+/** UIDs with a live web session right now (both cookie URLs). Never throws. */
+fun readWebAuthUids(): Set<String> {
+    return try {
+        val cm = CookieManager.getInstance()
+        parseAuthCookieUids(cm.getCookie(WEB_COOKIE_URL_VPN)) +
+            parseAuthCookieUids(cm.getCookie(WEB_COOKIE_URL_ME))
+    } catch (_: Exception) {
+        emptySet()
+    }
+}
 
 data class WebSession(
     val uid: String,
