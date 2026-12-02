@@ -1,773 +1,490 @@
 package com.example.protonvpn.ui
 
-import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Color
-import android.net.Uri
 import android.net.http.SslError
-import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import com.example.protonvpn.auth.WEB_LOGIN_URL
 import com.example.protonvpn.auth.WEB_LOGIN_URL_VPN
 import com.example.protonvpn.auth.WEB_SESSION_JS
+import com.example.protonvpn.auth.WebSession
 import com.example.protonvpn.auth.parseWebSessionResult
 import com.example.protonvpn.auth.readWebAuthUids
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 /**
- * Login through Proton's own page, inside the app.
+ * Web login, rebuilt from scratch in 1.0.14 as an exact copy of the
+ * working Proton VPN Free login (ProtonLoginActivity) — same
+ * behavior, same layout values:
  *
- * Amin's SRP login hits Proton's human-verification (CAPTCHA) wall,
- * which only a real browser flow can pass. Here the user types their
- * credentials and solves any CAPTCHA inside this WebView, exactly
- * like in a browser. As soon as Proton's web client stores its
- * session, the tokens are captured ([WEB_SESSION_JS]) and handed to
- * the app — the password never leaves the WebView and is never
- * stored anywhere.
+ *   - Plain WebView: JavaScript + DOM storage + database only.
+ *     Default user agent, default viewport, no popups, no
+ *     mixed-content mode, no cookie wipe, no JS injection into the
+ *     login page, no watchdog, no console-error display.
+ *   - Loads ONLY https://account.protonvpn.com/downloads
+ *     (the WireGuard section). No proton.me page at all.
+ *   - Cookie polling every 1.5 s: a new AUTH-<uid> cookie means the
+ *     user just logged in; an old one is validated once.
+ *   - After login the servers are fetched with up to 3 retries,
+ *     5 s apart; the Done button turns purple only when they are
+ *     ready. Closing returns serversReady (the caller just hides
+ *     this screen; the servers already live in the ViewModel state).
  *
- * Honest limitation: a WebView uses the phone's SYSTEM DNS, not the
- * app's DNS-over-HTTPS. So this screen only loads when the phone's
- * own internet can reach Proton (e.g. while Amin is on his Sanaei
- * VPN). If the page fails to load, the screen says so plainly.
+ * Layout — their exact values (dp, so it renders the same on any
+ * phone): root column, background #0F1113; header padding 16dp
+ * sides / 12dp top / 8dp bottom, 28dp spacer, title "حساب Proton
+ * VPN" white 20sp bold centered (weight 1), "›" white 30sp, 28dp
+ * wide, tap = close; subtitle #A1A1AA 13sp centered, padding 8dp
+ * sides / 6dp top / 4dp bottom; WebView fills the middle; status
+ * line white 14sp centered, padding 16dp sides / 10dp top / 6dp
+ * bottom, hidden until needed; Done "تمام" white 17sp, full width,
+ * background #8A8A8E while not ready / #6D4AFF when ready, container
+ * padding 16dp sides / 4dp top / 16dp bottom.
  *
- * Failure handling (every way this page used to go silently white):
- *  - HTTP errors (403/429/5xx) on the main document surface as a
- *    message + retry instead of a blank page ([onReceivedHttpError]).
- *  - SSL errors surface as a message; the certificate is never
- *    blindly accepted on a login page ([onReceivedSslError]).
- *  - A hung load gets a ~30 s timeout with a message + retry.
- *  - A page that "finished" but rendered almost no text is treated
- *    as blank and reported, instead of sitting white forever.
- *  - The WebView canvas is dark (the app is dark-only), so a loading
- *    page never flashes white.
- *  - If the user visibly logged in (left /login) but no session was
- *    captured, a card offers a manual session re-check.
+ * The one part that stays OURS (1.0.14, token path first): after
+ * cookie detection confirms login, ONE storage read takes the
+ * session tokens and hands them to the existing onLoginSuccess path
+ * (same as SRP login) — our API layer uses Bearer tokens. If no
+ * tokens come out within ~10 s, the screen switches automatically
+ * to cookie mode for this account ([ProtonViewModel.loginWithWebCookie]):
+ * username + servers + certificate come from the hidden-WebView
+ * transport with the web session cookies, and the account is stored
+ * with no tokens. No user action, no error shown for the token
+ * failure itself — an error only appears if BOTH paths fail.
  *
- * 1.0.7 — the page still went white in the WebView although the same
- * URL works in Chrome on the same phone/VPN (Amin, 1.0.6): the page
- * reaches Proton and shows its own "Loading Proton Account..." shell,
- * then the SPA never finishes booting and the body goes white. The
- * 1.0.6 nets all missed that exact sequence: the one-shot blank
- * check runs 5 s after load and passes on the loading shell itself
- * (it is >30 chars), and the 30 s timeout is dead once
- * onPageFinished already cleared pageLoading — so a page that goes
- * white afterwards was never reported. Fixed here:
- *  - A repeating watchdog checks every 5 s whether the login form
- *    ever appeared; if nothing appears within ~25 s it reports a
- *    stuck page with a retry instead of sitting white forever.
- *  - A Chrome-like user agent: the default WebView UA carries the
- *    "wv" / "Version/4.0" markers, so Proton is now served (and
- *    boots) exactly like in Chrome.
- *  - Popup windows (hCaptcha and other Proton flows can open one)
- *    are now supported through WebChromeClient.onCreateWindow
- *    instead of being silently dropped.
- *  - loadUrl is guarded so the page can only ever load once, even
- *    if the view is ever recreated (a reload would restart the SPA
- *    boot from scratch each time).
- *
- * 1.0.10 — the 1.0.9 diagnostics showed a CSP error from a sub-frame
- * (not the login document), but only the LAST console error was kept
- * (takeLast(3)) and shown, so the real boot error — if any — stayed
- * hidden. Now the last 10 console errors are all shown, plus the
- * current page URL, so the actual boot failure can be seen.
- *
- * 1.0.11 — fallback login page + cookie polling (technique from a
- * working free Proton client):
- *  - A second login page (account.protonvpn.com/downloads, the
- *    WireGuard section) is offered when the proton.me SPA stays
- *    white; it is a much lighter page and boots where the SPA does
- *    not. protonvpn.com is now allowed to stay in this WebView.
- *  - Session detection also polls CookieManager for a new AUTH-<uid>
- *    cookie every poll tick: a UID that was not there before the
- *    page loaded means the user logged in, even if the storage
- *    scraping cannot read the tokens yet.
- *  - Cookies/storage are NO LONGER wiped on every open: the wipe
- *    destroyed the previous web session each time (and could land
- *    after the fresh login). Wiping now only happens on the explicit
- *    "other account" action, sequenced through the wipe callback
- *    before the reload.
- *
- * 1.0.13 — plain WebView, exactly like the working Proton VPN Free
- *    app: default user agent, default viewport, no popups, no
- *    mixed-content override. The Chrome-like UA + wide-viewport fit
- *    made the fallback page render half cut off at the top.
+ * Honest limitation, unchanged: a WebView uses the phone's SYSTEM
+ * DNS, not the app's DNS-over-HTTPS, so this screen only loads
+ * when the phone's own internet can reach Proton (e.g. while on
+ * another VPN). If the page fails to load, the status line says so
+ * plainly.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
-    var pageLoading by remember { mutableStateOf(true) }
-    var pageError by remember { mutableStateOf<String?>(null) }
-    var showCaptureHelp by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val uiState by vm.uiState.collectAsState()
+
+    var done by remember { mutableStateOf(false) }
+    var pageLoaded by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var serversReady by remember { mutableStateOf(false) }
+    var fetching by remember { mutableStateOf(false) }
+    var fetchRetries by remember { mutableStateOf(0) }
+    var oldSessionChecked by remember { mutableStateOf(false) }
+    var oldSessionFlow by remember { mutableStateOf(false) }
+    var loginSeenRunning by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentUrl by remember { mutableStateOf<String?>(null) }
-    var popupWebView by remember { mutableStateOf<WebView?>(null) }
-    var watchdogRunnable by remember { mutableStateOf<Runnable?>(null) }
-    var captureCheckRunnable by remember { mutableStateOf<Runnable?>(null) }
-    // JS console errors from the page (diagnostic: tells us exactly why
-    // Proton's app does not boot inside this WebView) and the WebView
-    // package version (an outdated System WebView is the usual suspect).
-    var consoleErrors by remember { mutableStateOf<List<String>>(emptyList()) }
-    var webViewVersion by remember { mutableStateOf<String?>(null) }
-    val captured = remember { mutableStateOf(false) }
-    val vmRef = rememberUpdatedState(vm)
-    val onCloseRef = rememberUpdatedState(onClose)
-    // 1.0.11: the login page currently loaded (proton.me or the
-    // protonvpn.com fallback) — the "other account" wipe reloads this one.
-    var currentLoginUrl by remember { mutableStateOf(WEB_LOGIN_URL) }
-    // 1.0.11: web-session UIDs that existed BEFORE this screen loaded.
-    // A UID that appears later means the user just logged in here.
+    // Web-session UIDs that existed BEFORE this screen loaded. A UID
+    // that appears later means the user just logged in here.
     val initialAuthUids = remember { readWebAuthUids() }
 
-    // Closes (and destroys) a popup window opened by the page, e.g.
-    // the hCaptcha challenge. The state is cleared first so the
-    // dialog goes away, then the detached view is destroyed.
-    val closePopup: () -> Unit = {
-        val popup = popupWebView
-        popupWebView = null
-        popup?.let { it.stopLoading(); it.destroy() }
+    val close: () -> Unit = {
+        if (!done) {
+            done = true
+            try {
+                CookieManager.getInstance().flush()
+            } catch (_: Exception) {
+            }
+            onClose()
+        }
     }
 
-    // One-shot + periodic capture: the web client writes its session
-    // asynchronously after login, so we check on every page load and
-    // keep checking every 2.5 s for up to ~100 s while the screen is open.
-    val tryCapture: (WebView) -> Unit = remember {
-        { view ->
-            if (!captured.value) {
-                view.evaluateJavascript(WEB_SESSION_JS) { raw ->
-                    if (captured.value) return@evaluateJavascript
-                    val session = parseWebSessionResult(raw) ?: return@evaluateJavascript
-                    captured.value = true
-                    vmRef.value.loginWithWebSession(
+    // One storage read: the tokens come from Proton's web client
+    // storage ([WEB_SESSION_JS]). Suspends until the page answers
+    // (or the view is gone, then null). Used once per handover
+    // attempt — never in a loop.
+    val readSessionOnce: suspend () -> WebSession? = {
+        val view = webViewRef
+        if (view == null) {
+            null
+        } else {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    view.evaluateJavascript(WEB_SESSION_JS) { raw ->
+                        if (cont.isActive) cont.resume(parseWebSessionResult(raw))
+                    }
+                } catch (_: Exception) {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        }
+    }
+
+    // Hand the login over to the ViewModel. First the token path
+    // (one storage read, then the same onLoginSuccess path as SRP);
+    // if no tokens come out within [tokenWaitMs], the cookie path
+    // (username + servers through the hidden-WebView transport).
+    // [isOldSession] marks the old-session validation flow, whose
+    // auth failure also forgets the dead web session.
+    val attemptHandover: (Long, Boolean) -> Unit = { tokenWaitMs, isOldSession ->
+        if (!done && !fetching) {
+            fetching = true
+            oldSessionFlow = isOldSession
+            status = if (isOldSession) {
+                "در حال بررسی نشست قبلی…"
+            } else {
+                "در حال گرفتن سرورهای رایگان حسابت…"
+            }
+            scope.launch {
+                var session: WebSession? = null
+                var waited = 0L
+                while (session == null && waited <= tokenWaitMs && !done) {
+                    session = readSessionOnce()
+                    if (session == null && waited < tokenWaitMs) {
+                        delay(2000)
+                        waited += 2000
+                    }
+                }
+                if (done) return@launch
+                if (session != null) {
+                    loginSeenRunning = true
+                    vm.loginWithWebSession(
                         uid = session.uid,
                         accessToken = session.accessToken,
                         refreshToken = session.refreshToken,
                         usernameHint = session.usernameHint
                     )
-                    onCloseRef.value()
+                } else {
+                    val uid = readWebAuthUids()
+                        .firstOrNull { it !in initialAuthUids }
+                        ?: readWebAuthUids().firstOrNull()
+                    if (uid == null) {
+                        fetching = false
+                        status = "نشست به برنامه نرسید — صفحه را ببند و دوباره وارد شو"
+                    } else {
+                        loginSeenRunning = true
+                        vm.loginWithWebCookie(uid)
+                    }
                 }
             }
         }
     }
 
-    // Manual re-check: the user visibly logged in on the page but the
-    // session was not captured (e.g. Proton changed its storage
-    // format). Tries once now and keeps trying briefly.
-    val recheckCapture: () -> Unit = {
-        webViewRef?.let { view ->
-            showCaptureHelp = false
-            var attempts = 0
-            val loop = object : Runnable {
-                override fun run() {
-                    if (captured.value) return
-                    if (attempts >= 12) {
-                        showCaptureHelp = true
-                        return
+    // Transient failure: retry the whole handover up to 3 times,
+    // 5 s apart; then give up with an honest message. A retry does
+    // one immediate token read (the first attempt already waited
+    // the full ~10 s window) and falls back to cookie mode again.
+    val retryOrGiveUp: (String) -> Unit = { message ->
+        if (fetchRetries < 3) {
+            fetchRetries++
+            status = "گرفتن سرورها ناموفق — تلاش دوباره…"
+            loginSeenRunning = false
+            val wasOldSession = oldSessionFlow
+            scope.launch {
+                delay(5000)
+                if (!done) attemptHandover(0, wasOldSession)
+            }
+        } else {
+            fetching = false
+            oldSessionChecked = true
+            status = "گرفتن سرورها ناموفق: $message — «تمام» را بزن و از صفحه‌ی اصلی دوباره تلاش کن"
+            Toast.makeText(context, "گرفتن سرورها ناموفق", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // Their checkSignedIn(): a UID that was not there before the
+    // page loaded means the user just logged in; an old UID is
+    // validated once (only after the page booted, so its storage
+    // exists). Skipped while a fetch runs or the servers are ready
+    // (their client would otherwise re-fetch every poll tick).
+    val checkSignedIn: () -> Unit = {
+        if (!done && !fetching && !serversReady) {
+            val uids = readWebAuthUids()
+            if (uids.isNotEmpty()) {
+                if (uids.any { it !in initialAuthUids }) {
+                    try {
+                        CookieManager.getInstance().flush()
+                    } catch (_: Exception) {
                     }
-                    attempts++
-                    tryCapture(view)
-                    view.postDelayed(this, 2500)
+                    attemptHandover(10_000, false)
+                } else if (!oldSessionChecked && pageLoaded) {
+                    attemptHandover(10_000, true)
                 }
             }
-            tryCapture(view)
-            view.postDelayed(loop, 2500)
         }
     }
 
-    // 1.0.11: load another login page in the same WebView (the
-    // protonvpn.com fallback). Resets the error state; onPageStarted
-    // resets the watchdog counter.
-    val loadLoginPage: (String) -> Unit = { url ->
-        webViewRef?.let { view ->
-            pageError = null
-            pageLoading = true
-            showCaptureHelp = false
-            currentLoginUrl = url
-            view.loadUrl(url)
+    // Cookie poll, every 1.5 s, until the screen closes.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1500)
+            if (done) break
+            checkSignedIn()
         }
     }
 
-    // 1.0.11: "log in as a different account": wipe the web session
-    // and reload the current login page. The wipe is sequenced
-    // through removeAllCookies' callback BEFORE the reload, so it
-    // can never land after (and kill) the fresh login — the old code
-    // wiped on every open with a null callback and raced the load.
-    val wipeForOtherAccount: () -> Unit = {
-        webViewRef?.let { view ->
-            view.stopLoading()
-            pageError = null
-            pageLoading = true
-            showCaptureHelp = false
-            CookieManager.getInstance().removeAllCookies {
-                WebStorage.getInstance().deleteAllData()
-                view.clearCache(true)
-                view.post { view.loadUrl(currentLoginUrl) }
+    // Outcome of the handover the screen started: success is
+    // servers + an active account (either path); a "session not
+    // valid" error is the dead-session message (and, for an old
+    // session, the dead cookies are forgotten so the login form
+    // comes back); anything else is retried, then reported.
+    LaunchedEffect(
+        uiState.isLoggingIn,
+        uiState.servers.size,
+        uiState.loginError,
+        uiState.serversError,
+        uiState.isLoadingServers,
+        uiState.activeAccountId,
+        uiState.statusMessage
+    ) {
+        if (!fetching || done) return@LaunchedEffect
+        // Still working: the login or the server fetch is in flight.
+        if (uiState.isLoggingIn || uiState.isLoadingServers) return@LaunchedEffect
+        // The ViewModel has not started the login yet.
+        if (!loginSeenRunning) return@LaunchedEffect
+        if (uiState.servers.isNotEmpty() && uiState.activeAccountId != null) {
+            fetching = false
+            serversReady = true
+            status = null
+            oldSessionChecked = true
+            try {
+                CookieManager.getInstance().flush()
+            } catch (_: Exception) {
+            }
+            Toast.makeText(context, "سرور Proton اضافه شد", Toast.LENGTH_SHORT).show()
+            return@LaunchedEffect
+        }
+        val loginError = uiState.loginError
+        if (loginError != null) {
+            if (loginError.contains("معتبر نیست")) {
+                fetching = false
+                oldSessionChecked = true
+                status = "نشست پروتون تمام شده — با ایمیل و رمز وارد شو"
+                if (oldSessionFlow) {
+                    vm.forgetWebSession()
+                    Toast.makeText(
+                        context,
+                        "نشست قبلی تمام شده — دوباره وارد شو",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else {
+                retryOrGiveUp(loginError)
+            }
+            return@LaunchedEffect
+        }
+        if (uiState.servers.isEmpty()) {
+            if (uiState.statusMessage.contains("منقضی شد")) {
+                fetching = false
+                oldSessionChecked = true
+                status = "نشست پروتون تمام شده — با ایمیل و رمز وارد شو"
+                if (oldSessionFlow) {
+                    vm.forgetWebSession()
+                    Toast.makeText(
+                        context,
+                        "نشست قبلی تمام شده — دوباره وارد شو",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else {
+                retryOrGiveUp(uiState.serversError ?: "گرفتن سرورها ناموفق")
             }
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("ورود از طریق مرورگر") },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Default.Close, contentDescription = "بستن")
-                    }
-                },
-                actions = {
-                    // Reload is always available, not only on error:
-                    // a blank or half-loaded page is fixed by one tap.
-                    IconButton(onClick = { webViewRef?.reload() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "بارگذاری دوباره")
-                    }
-                }
-            )
-        }
-    ) { padding ->
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0F1113))
+    ) {
+        // Header: 16dp sides, 12dp top, 8dp bottom.
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)
         ) {
-            Text(
-                "اینجا صفحه ورود خود پروتون است — اگر کپچا خواست، همین‌جا حلش کن. " +
-                    "بعد از ورود، نشست به برنامه داده می‌شود و رمزت هیچ‌جا ذخیره نمی‌شود. " +
-                    "اگر صفحه باز نشد، اول با یک VPN دیگر وصل شو.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-            )
-            Row(modifier = Modifier.padding(horizontal = 14.dp)) {
-                OutlinedButton(onClick = wipeForOtherAccount) {
-                    Text("ورود با اکانت دیگر")
-                }
-            }
-            if (webViewVersion != null) {
-                Text(
-                    "نسخه WebView گوشی: $webViewVersion",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
-            }
-            if (currentUrl != null) {
-                Text(
-                    "آدرس صفحه: $currentUrl",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
-            }
-            if (pageLoading) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            Box(modifier = Modifier.fillMaxSize()) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            // The app is dark-only: a dark canvas while
-                            // the page loads, instead of a white flash.
-                            setBackgroundColor(Color.parseColor("#0C0913"))
-                            // 1.0.13: plain WebView, exactly like the
-                            // working Proton VPN Free app: default user
-                            // agent, default viewport, no popups, no
-                            // mixed-content override. The Chrome-like UA
-                            // and the wide-viewport fit made the fallback
-                            // page render half cut off at the top.
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                databaseEnabled = true
-                            }
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance()
-                                .setAcceptThirdPartyCookies(this, true)
-                            // Counts consecutive watchdog checks that saw
-                            // no login form; reset on every new page load.
-                            var watchdogBad = 0
-                            // 1.0.11: set once a new AUTH-<uid> cookie is
-                            // seen (the user logged in here) — the
-                            // watchdog must not report "blank page" for a
-                            // logged-in page, and the cookie poll below
-                            // fires only once per login.
-                            var cookieLoginSeen = false
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView,
-                                    request: WebResourceRequest
-                                ): Boolean {
-                                    val uri = request.url ?: return false
-                                    val scheme = uri.scheme ?: return false
-                                    if (scheme != "http" && scheme != "https") {
-                                        // mailto:, tel: … — hand it to the
-                                        // system, never to this WebView.
-                                        try {
-                                            view.context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, uri)
-                                            )
-                                        } catch (_: Exception) {
-                                        }
-                                        return true
-                                    }
-                                    val host = uri.host.orEmpty()
-                                    val staysInApp = host == "proton.me" ||
-                                        host.endsWith(".proton.me") ||
-                                        host == "protonvpn.com" ||
-                                        host.endsWith(".protonvpn.com") ||
-                                        host == "protonmail.com" ||
-                                        host.endsWith(".protonmail.com") ||
-                                        host == "hcaptcha.com" ||
-                                        host.endsWith(".hcaptcha.com")
-                                    if (staysInApp) return false
-                                    // Any other link (help pages, opening
-                                    // the reset flow in a browser…) opens
-                                    // in the phone's browser instead of
-                                    // hijacking this login.
-                                    return try {
-                                        view.context.startActivity(
-                                            Intent(
-                                                Intent.ACTION_VIEW,
-                                                Uri.parse(uri.toString())
-                                            )
-                                        )
-                                        true
-                                    } catch (_: Exception) {
-                                        false
-                                    }
-                                }
-
-                                override fun onPageStarted(
-                                    view: WebView,
-                                    url: String?,
-                                    favicon: Bitmap?
-                                ) {
-                                    pageLoading = true
-                                    pageError = null
-                                    showCaptureHelp = false
-                                    currentUrl = url
-                                    watchdogBad = 0
-                                }
-
-                                override fun onPageFinished(view: WebView, url: String?) {
-                                    pageLoading = false
-                                    currentUrl = url
-                                    view.postDelayed({ tryCapture(view) }, 1200)
-                                    // Blank-page guard: a page that
-                                    // "finished" but rendered almost no
-                                    // text used to sit white forever. If
-                                    // almost nothing rendered a few
-                                    // seconds after load, say so plainly.
-                                    view.postDelayed({
-                                        if (!captured.value && pageError == null) {
-                                            view.evaluateJavascript(
-                                                "(function(){try{return document.body?document.body.innerText.length:0}catch(e){return -1}})()"
-                                            ) { raw ->
-                                                val len = raw?.trim()?.toIntOrNull() ?: -1
-                                                if (len >= 0 && len < 30 && pageError == null) {
-                                                    pageLoading = false
-                                                    pageError = "صفحه پروتون خالی ماند و فرم ورود نیامد؛ " +
-                                                        "با یک VPN دیگر وصل شو و دوباره تلاش کن."
-                                                }
-                                            }
-                                        }
-                                    }, 5000)
-                                    // If the user visibly left the login
-                                    // page (Proton redirects after a
-                                    // successful login) but no session was
-                                    // captured, the capture itself must
-                                    // have failed — offer a manual re-check.
-                                    // 1.0.11: only for the proton.me flow —
-                                    // the fallback page never contains
-                                    // /login, and its post-login state is
-                                    // owned by the cookie poll instead.
-                                    val leftLogin = url != null &&
-                                        !url.contains("/login") &&
-                                        currentLoginUrl.contains("/login")
-                                    if (leftLogin) {
-                                        view.postDelayed({
-                                            if (!captured.value && pageError == null) {
-                                                showCaptureHelp = true
-                                            }
-                                        }, 10_000)
-                                    }
-                                }
-
-                                override fun onReceivedError(
-                                    view: WebView,
-                                    request: WebResourceRequest,
-                                    error: WebResourceError
-                                ) {
-                                    if (request.isForMainFrame) {
-                                        pageLoading = false
-                                        pageError =
-                                            "صفحه پروتون باز نشد؛ اگر با VPN وصل نیستی، " +
-                                                "اول با یک VPN دیگر وصل شو و دوباره تلاش کن."
-                                    }
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView,
-                                    request: WebResourceRequest,
-                                    errorResponse: WebResourceResponse
-                                ) {
-                                    if (request.isForMainFrame) {
-                                        pageLoading = false
-                                        val code = errorResponse.statusCode
-                                        pageError = when (code) {
-                                            403 -> "پروتون صفحه ورود را رد کرد (خطای ۴۰۳)؛ شاید موقتاً مسدود شده‌ای. با یک VPN دیگر وصل شو و دوباره تلاش کن."
-                                            429 -> "تلاش‌های ورود زیاد شده (خطای ۴۲۹)؛ چند دقیقه صبر کن و دوباره تلاش کن."
-                                            in 500..599 -> "سرور پروتون فعلاً خطا می‌دهد (خطای $code)؛ کمی بعد دوباره تلاش کن."
-                                            else -> "صفحه پروتون با خطای $code باز نشد؛ دوباره تلاش کن."
-                                        }
-                                    }
-                                }
-
-                                override fun onReceivedSslError(
-                                    view: WebView,
-                                    handler: SslErrorHandler,
-                                    error: SslError
-                                ) {
-                                    pageLoading = false
-                                    pageError =
-                                        "اتصال امن به پروتون تایید نشد؛ شبکه گواهی را قبول نمی‌کند. " +
-                                            "با یک VPN دیگر وصل شو و دوباره تلاش کن."
-                                    // Never ignore a certificate error on a
-                                    // login page: the load is cancelled.
-                                    handler.cancel()
-                                }
-                            }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                                    if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                        consoleErrors = (consoleErrors + consoleMessage.message()).takeLast(10)
-                                    }
-                                    return super.onConsoleMessage(consoleMessage)
-                                }
-
-                                // 1.0.13: NO popup support anymore, exactly
-                                // like the working Proton VPN Free app (plain
-                                // WebView, no WebChromeClient popups). The
-                                // popup path is gone; the dialog + state
-                                // below stay (null-safe) but never open.
-                            }
-                            // 1.0.11: NO wipe here anymore. Wiping on
-                            // every open destroyed the previous web
-                            // session each time (a second account could
-                            // never reuse it, and the async wipe could
-                            // land after the fresh login). Wiping now
-                            // only happens on the explicit "other
-                            // account" action, sequenced through its
-                            // callback.
-                            // Load exactly once: the factory must never run
-                            // a second load (e.g. if the view is ever
-                            // recreated), or the SPA would restart its
-                            // boot from scratch each time.
-                            if (url == null) loadUrl(WEB_LOGIN_URL)
-                            // Load timeout: a hung page used to spin
-                            // forever. After ~30 s with no finish, say
-                            // so plainly instead of spinning endlessly.
-                            postDelayed({
-                                if (pageLoading) {
-                                    pageLoading = false
-                                    pageError = "صفحه پروتون خیلی طول کشید و باز نشد؛ اینترنت یا VPN را چک کن و دوباره تلاش کن."
-                                }
-                            }, 30_000)
-                            // Periodic capture loop (bounded).
-                            val self = this
-                            var attempts = 0
-                            val check = object : Runnable {
-                                override fun run() {
-                                    if (captured.value) return
-                                    if (attempts >= 40) {
-                                        showCaptureHelp = true
-                                        return
-                                    }
-                                    attempts++
-                                    tryCapture(self)
-                                    // 1.0.11: cookie poll — a new AUTH-<uid>
-                                    // cookie means the user logged in on
-                                    // this page even if the storage scrape
-                                    // cannot read the tokens yet. Try the
-                                    // capture right now; if the tokens
-                                    // still do not come out, offer the
-                                    // manual re-check instead of sitting
-                                    // silent.
-                                    if (!cookieLoginSeen) {
-                                        val uids = readWebAuthUids()
-                                        if (uids.any { it !in initialAuthUids }) {
-                                            cookieLoginSeen = true
-                                            tryCapture(self)
-                                            self.postDelayed({
-                                                if (!captured.value) showCaptureHelp = true
-                                            }, 5000)
-                                        }
-                                    }
-                                    self.postDelayed(this, 2500)
-                                }
-                            }
-                            postDelayed(check, 2500)
-                            captureCheckRunnable = check
-                            // Watchdog: Proton's SPA sometimes never
-                            // finishes booting inside a WebView — it sits
-                            // on "Loading Proton Account..." and then the
-                            // body goes white. The one-shot blank check
-                            // above already passed by then (the loading
-                            // shell itself is >30 chars), and the 30 s
-                            // timeout above is dead once onPageFinished
-                            // cleared pageLoading — so a page that goes
-                            // white afterwards was never reported. Check
-                            // the page state every 5 s; if the login form
-                            // never appears within ~25 s, say so plainly
-                            // instead of sitting white forever.
-                            val watchdogStateJs =
-                                "(function(){try{" +
-                                    "var b=document.body;if(!b)return 'empty';" +
-                                    "var vis=false;" +
-                                    "var ins=document.querySelectorAll('input');" +
-                                    "for(var i=0;i<ins.length;i++){" +
-                                    "var el=ins[i];var cs=getComputedStyle(el);" +
-                                    "if(el.type!=='hidden'&&cs.display!=='none'&&cs.visibility!=='hidden'&&el.offsetWidth>0){vis=true;break;}" +
-                                    "};" +
-                                    "if(vis)return 'form';" +
-                                    "var t=b.innerText||'';" +
-                                    "if(t.indexOf('Loading Proton Account')>=0)return 'loading';" +
-                                    "if(t.replace(/\\s/g,'').length<30)return 'empty';" +
-                                    "return 'other';" +
-                                    "}catch(e){return 'error'}})()"
-                            val watchdog = object : Runnable {
-                                override fun run() {
-                                    // 1.0.11: a logged-in page has no login
-                                    // form either — never report it blank.
-                                    if (captured.value || pageError != null || cookieLoginSeen) return
-                                    self.evaluateJavascript(watchdogStateJs) { raw ->
-                                        if (captured.value || pageError != null) return@evaluateJavascript
-                                        val state = raw?.trim()?.trim('"').orEmpty()
-                                        if (state == "form") {
-                                            watchdogBad = 0
-                                            return@evaluateJavascript
-                                        }
-                                        // The user already left /login (a
-                                        // post-login page has no login form
-                                        // either) — the capture-help card
-                                        // owns that state, not this watchdog.
-                                        val urlNow = currentUrl
-                                        if (urlNow != null && !urlNow.contains("/login")) {
-                                            watchdogBad = 0
-                                            return@evaluateJavascript
-                                        }
-                                        watchdogBad++
-                                        if (watchdogBad >= 5) {
-                                            pageLoading = false
-                                            pageError = if (state == "loading") {
-                                                "صفحه پروتون روی «در حال بارگذاری» گیر کرد و فرم ورود نیامد؛ " +
-                                                    "مرورگر داخلی برنامه نتوانست وب‌اپ پروتون را کامل لود کند " +
-                                                    "(در کروم گوشی باز می‌شود). دوباره تلاش کن؛ اگر باز هم نشد " +
-                                                    "از «لاگین کردن معمولی» استفاده کن."
-                                            } else {
-                                                "صفحه پروتون خالی ماند و فرم ورود نیامد؛ مرورگر داخلی " +
-                                                    "برنامه نتوانست وب‌اپ پروتون را کامل لود کند. دوباره " +
-                                                    "تلاش کن؛ اگر باز هم نشد از «لاگین کردن معمولی» " +
-                                                    "استفاده کن."
-                                            }
-                                        }
-                                    }
-                                    if (!captured.value && pageError == null) {
-                                        self.postDelayed(this, 5000)
-                                    }
-                                }
-                            }
-                            postDelayed(watchdog, 5000)
-                            watchdogRunnable = watchdog
-                            webViewVersion = WebView.getCurrentWebViewPackage()?.versionName
-                            webViewRef = this
-                        }
-                    },
-                    onRelease = { view ->
-                        watchdogRunnable?.let { view.removeCallbacks(it) }
-                        captureCheckRunnable?.let { view.removeCallbacks(it) }
-                        view.stopLoading()
-                        popupWebView?.destroy()
-                        view.destroy()
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (pageError != null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.surface)
-                            .padding(24.dp)
-                            .verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Spacer(modifier = Modifier.height(48.dp))
-                        Text(
-                            pageError ?: "",
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center
-                        )
-                        if (consoleErrors.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                "خطاهای صفحه: " + consoleErrors.joinToString("\n\n"),
-                                style = MaterialTheme.typography.bodySmall,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(onClick = { webViewRef?.reload() }) {
-                            Text("تلاش دوباره")
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedButton(onClick = { loadLoginPage(WEB_LOGIN_URL_VPN) }) {
-                            Text("تلاش با صفحه دیگر پروتون")
-                        }
-                    }
-                }
-                if (consoleErrors.isNotEmpty() && pageError == null && !showCaptureHelp) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    "خطای صفحه وب:",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    consoleErrors.joinToString("\n\n"),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                // 1.0.12: the fallback button must live here too. A white
-                                // page shows console errors with pageError == null, so the
-                                // button in the pageError branch above never appears in
-                                // exactly the state it is needed for.
-                                Spacer(modifier = Modifier.height(8.dp))
-                                OutlinedButton(onClick = { loadLoginPage(WEB_LOGIN_URL_VPN) }) {
-                                    Text("تلاش با صفحه دیگر پروتون")
-                                }
-                            }
-                        }
-                    }
-                }
-                if (showCaptureHelp && pageError == null) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text(
-                                    "به نظر می‌رسد در مرورگر وارد شدی ولی نشست به برنامه نرسید؛ " +
-                                        "شاید پروتون روش ذخیره نشست را عوض کرده باشد.",
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Row {
-                                    Button(onClick = recheckCapture) {
-                                        Text("بررسی دوباره نشست")
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    OutlinedButton(onClick = { showCaptureHelp = false }) {
-                                        Text("بستن")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (pageLoading) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-            }
-        }
-        // Popup window (hCaptcha etc.) opened by the page: a
-        // full-screen dialog over this screen.
-        val popup = popupWebView
-        if (popup != null) {
-            Dialog(
-                onDismissRequest = closePopup,
-                properties = DialogProperties(usePlatformDefaultWidth = false)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Spacer(modifier = Modifier.width(28.dp))
+                Text(
+                    text = "حساب Proton VPN",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surface)
+                        .width(28.dp)
+                        .clickable { close() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    AndroidView(
-                        factory = { popup },
-                        modifier = Modifier.fillMaxSize()
+                    Text(
+                        text = "›",
+                        color = Color.White,
+                        fontSize = 30.sp,
+                        textAlign = TextAlign.Center
                     )
-                    IconButton(
-                        onClick = closePopup,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "بستن پنجره")
-                    }
                 }
+            }
+            Text(
+                text = "وارد شو یا حساب رایگان بساز. وقتی وارد شدی، برنامه سرورهای رایگان حسابت را خودش برمی‌دارد.",
+                color = Color(0xFFA1A1AA),
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 4.dp)
+            )
+        }
+        // WebView fills all remaining middle space.
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        // The app is dark-only: a dark canvas while
+                        // the page loads, instead of a white flash.
+                        setBackgroundColor(Color(0xFF0C0913).toArgb())
+                        // Plain WebView, exactly like their client:
+                        // JavaScript + DOM storage + database only.
+                        // Default user agent, default viewport, no
+                        // popups, no mixed-content mode, no cookie
+                        // wipe, no JS injection into the login page.
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                        }
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance()
+                            .setAcceptThirdPartyCookies(this, true)
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView, url: String?) {
+                                pageLoaded = true
+                                checkSignedIn()
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                error: WebResourceError
+                            ) {
+                                if (request.isForMainFrame) {
+                                    status = "صفحه باز نشد: ${error.description} — اینترنت را چک کن یا در مرورگر وارد شو"
+                                }
+                            }
+
+                            override fun onReceivedSslError(
+                                view: WebView,
+                                handler: SslErrorHandler,
+                                error: SslError
+                            ) {
+                                status = "اتصال امن به پروتون تایید نشد؛ شبکه گواهی را قبول نمی‌کند. با یک VPN دیگر وصل شو و دوباره تلاش کن."
+                                // Never ignore a certificate error on a
+                                // login page: the load is cancelled.
+                                handler.cancel()
+                            }
+
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): Boolean {
+                                // Their client lets the WebView handle
+                                // every link (including sign-up).
+                                return false
+                            }
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                if (newProgress >= 100) checkSignedIn()
+                            }
+                        }
+                        // Load exactly once: the factory must never
+                        // run a second load (e.g. if the view is ever
+                        // recreated).
+                        if (url == null) loadUrl(WEB_LOGIN_URL_VPN)
+                        webViewRef = this
+                    }
+                },
+                onRelease = { view ->
+                    view.stopLoading()
+                    view.destroy()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        // Status line: hidden until needed.
+        if (status != null) {
+            Text(
+                text = status ?: "",
+                color = Color.White,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp)
+            )
+        }
+        // Done button: grey until the servers are ready, then
+        // purple. Always closes the screen (result = serversReady).
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
+        ) {
+            Button(
+                onClick = { close() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (serversReady) {
+                        Color(0xFF6D4AFF)
+                    } else {
+                        Color(0xFF8A8A8E)
+                    },
+                    contentColor = Color.White
+                ),
+                shape = RectangleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "تمام",
+                    color = Color.White,
+                    fontSize = 17.sp
+                )
             }
         }
     }
