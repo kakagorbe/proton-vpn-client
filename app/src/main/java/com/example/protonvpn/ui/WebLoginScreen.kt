@@ -744,6 +744,14 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     consoleErrors.joinToString("\n\n"),
                                     style = MaterialTheme.typography.bodySmall
                                 )
+                                // 1.0.12: the fallback button must live here too. A white
+                                // page shows console errors with pageError == null, so the
+                                // button in the pageError branch above never appears in
+                                // exactly the state it is needed for.
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedButton(onClick = { loadLoginPage(WEB_LOGIN_URL_VPN) }) {
+                                    Text("تلاش با صفحه دیگر پروتون")
+                                }
                             }
                         }
                     }
