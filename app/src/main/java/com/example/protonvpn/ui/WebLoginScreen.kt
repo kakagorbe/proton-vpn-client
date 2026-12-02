@@ -1,12 +1,10 @@
 package com.example.protonvpn.ui
 
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
-import android.os.Message
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
@@ -14,7 +12,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -136,6 +133,11 @@ import com.example.protonvpn.auth.readWebAuthUids
  *    after the fresh login). Wiping now only happens on the explicit
  *    "other account" action, sequenced through the wipe callback
  *    before the reload.
+ *
+ * 1.0.13 — plain WebView, exactly like the working Proton VPN Free
+ *    app: default user agent, default viewport, no popups, no
+ *    mixed-content override. The Chrome-like UA + wide-viewport fit
+ *    made the fallback page render half cut off at the top.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -313,28 +315,16 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                             // The app is dark-only: a dark canvas while
                             // the page loads, instead of a white flash.
                             setBackgroundColor(Color.parseColor("#0C0913"))
+                            // 1.0.13: plain WebView, exactly like the
+                            // working Proton VPN Free app: default user
+                            // agent, default viewport, no popups, no
+                            // mixed-content override. The Chrome-like UA
+                            // and the wide-viewport fit made the fallback
+                            // page render half cut off at the top.
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
                                 databaseEnabled = true
-                                javaScriptCanOpenWindowsAutomatically = true
-                                setSupportMultipleWindows(true)
-                                // Proton serves everything over HTTPS, but
-                                // tolerate mixed content the way a browser
-                                // does instead of silently blanking the page.
-                                mixedContentMode =
-                                    WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                // Look like Chrome, not like an embedded
-                                // view: Proton's web app boots as in
-                                // Chrome when the "wv" / "Version/4.0"
-                                // markers are gone.
-                                userAgentString = chromeLikeUa(ctx)
-                                // Fit the page to the phone screen the way
-                                // Chrome does: respect the viewport tag and
-                                // zoom out so the whole login form lands
-                                // inside the visible area instead of off-screen.
-                                useWideViewPort = true
-                                loadWithOverviewMode = true
                             }
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance()
@@ -501,55 +491,11 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
                                     return super.onConsoleMessage(consoleMessage)
                                 }
 
-                                override fun onCreateWindow(
-                                    view: WebView,
-                                    isDialog: Boolean,
-                                    isUserGesture: Boolean,
-                                    resultMsg: Message
-                                ): Boolean {
-                                    // hCaptcha (and other Proton flows) can
-                                    // open a popup window; without this the
-                                    // window.open() call is silently dropped
-                                    // and the flow stalls. The popup is shown
-                                    // as a full-screen dialog over this screen
-                                    // and talks back to the main page through
-                                    // window.opener, exactly like in a browser.
-                                    return try {
-                                        val popup = WebView(view.context).apply {
-                                            setBackgroundColor(Color.parseColor("#0C0913"))
-                                            settings.apply {
-                                                javaScriptEnabled = true
-                                                domStorageEnabled = true
-                                                databaseEnabled = true
-                                                javaScriptCanOpenWindowsAutomatically = true
-                                                setSupportMultipleWindows(true)
-                                                mixedContentMode =
-                                                    WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                                userAgentString = chromeLikeUa(view.context)
-                                                // Same fit-to-screen as the main view,
-                                                // so popups (hCaptcha) are visible too.
-                                                useWideViewPort = true
-                                                loadWithOverviewMode = true
-                                            }
-                                            CookieManager.getInstance()
-                                                .setAcceptThirdPartyCookies(this, true)
-                                            webViewClient = WebViewClient()
-                                            webChromeClient = object : WebChromeClient() {
-                                                override fun onCloseWindow(window: WebView) {
-                                                    closePopup()
-                                                }
-                                            }
-                                        }
-                                        popupWebView = popup
-                                        val transport =
-                                            resultMsg.obj as WebView.WebViewTransport
-                                        transport.webView = popup
-                                        resultMsg.sendToTarget()
-                                        true
-                                    } catch (_: Exception) {
-                                        false
-                                    }
-                                }
+                                // 1.0.13: NO popup support anymore, exactly
+                                // like the working Proton VPN Free app (plain
+                                // WebView, no WebChromeClient popups). The
+                                // popup path is gone; the dialog + state
+                                // below stay (null-safe) but never open.
                             }
                             // 1.0.11: NO wipe here anymore. Wiping on
                             // every open destroyed the previous web
@@ -825,18 +771,4 @@ fun WebLoginScreen(vm: ProtonViewModel, onClose: () -> Unit) {
             }
         }
     }
-}
-
-/**
- * The default WebView user agent carries the "wv" / "Version/4.0"
- * markers, which mark the request as coming from an embedded view.
- * Proton's web app boots as in Chrome when those markers are gone.
- * Same engine, Chrome's identity.
- */
-private fun chromeLikeUa(context: Context): String {
-    val def = WebSettings.getDefaultUserAgent(context)
-    return def
-        .replace("Version/4.0 ", "")
-        .replace("; wv", "")
-        .replace(" wv", "")
 }
