@@ -1,6 +1,7 @@
 package com.example.protonvpn.auth
 
 import com.example.protonvpn.api.ProtonDns
+import com.example.protonvpn.api.ProtonReachability
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -132,14 +133,24 @@ class ProtonAuthClient {
      * (5xx) is told apart from a wrong password — otherwise a 429 with
      * a non-JSON body used to surface as the cryptic
      * "پاسخ پروتون قابل خواندن نبود".
+     *
+     * 1.0.11 — the request runs the reachability ladder
+     * ([ProtonReachability.executeLadder]): direct OkHttp, then
+     * direct-IP with pinned SNI, then the hidden-WebView transport.
+     * The WebView rung talks to the core API host with this client's
+     * own app version (android-mail@3.0.12 — the one the SRP flow
+     * needs); whether Proton's CORS allows that cross-origin fetch
+     * is NOT verified yet — a failure there just falls back to the
+     * normal connection error below.
      */
-    private fun post(url: String, body: JSONObject, session: ProtonSession? = null): JSONObject {
+    private suspend fun post(url: String, body: JSONObject, session: ProtonSession? = null): JSONObject {
         val req = baseRequest(url, session)
             .post(body.toString().toRequestBody(jsonMedia))
             .build()
-        val (httpCode, text) = http.newCall(req).execute().use { resp ->
-            resp.code to (resp.body?.string().orEmpty())
-        }
+        val (httpCode, text) = ProtonReachability.executeLadder(
+            http, req, session?.uid,
+            "https://mail-api.proton.me", "", APP_VERSION
+        )
         val parsed = try {
             JSONObject(text)
         } catch (_: Exception) {
@@ -358,14 +369,14 @@ class ProtonAuthClient {
     suspend fun fetchUsername(session: ProtonSession): Result<String> =
         withContext(Dispatchers.IO) {
             try {
-                val (httpCode, text) = baseRequest("$CORE_BASE/core/v4/users", session)
-                    .get()
-                    .build()
-                    .let { req ->
-                        http.newCall(req).execute().use { resp ->
-                            resp.code to (resp.body?.string().orEmpty())
-                        }
-                    }
+                val (httpCode, text) = ProtonReachability.executeLadder(
+                    http,
+                    baseRequest("$CORE_BASE/core/v4/users", session)
+                        .get()
+                        .build(),
+                    session.uid,
+                    "https://mail-api.proton.me", "", APP_VERSION
+                )
                 val json = try {
                     JSONObject(text)
                 } catch (_: Exception) {
