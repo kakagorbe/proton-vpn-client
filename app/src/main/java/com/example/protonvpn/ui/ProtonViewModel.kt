@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
+import android.webkit.CookieManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -19,6 +20,7 @@ import com.example.protonvpn.api.ProtonApiClient
 import com.example.protonvpn.auth.LoginResult
 import com.example.protonvpn.auth.ProtonAuthClient
 import com.example.protonvpn.auth.ProtonSession
+import com.example.protonvpn.auth.readWebAuthUids
 import com.example.protonvpn.data.AppStore
 import com.example.protonvpn.data.SecureStore
 import com.example.protonvpn.data.StoredAccount
@@ -497,6 +499,9 @@ class ProtonViewModel(
                 )
             )
             secureStore.removeAccount(accountId)
+            // 1.0.11: log the web session out too, so the next login
+            // screen really starts logged-out.
+            expireWebAuthCookies()
             if (state.autoConfigForAccountId == accountId) {
                 secureStore.clearWgConfig()
                 _uiState.update {
@@ -522,6 +527,39 @@ class ProtonViewModel(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Log the web session out too: expire every AUTH-<uid> cookie on
+     * the Proton web hosts, so the next login screen really starts
+     * logged-out (their client does exactly this on forgetSession).
+     * Best-effort — a failure here must never fail the logout
+     * itself. Runs on the main thread (viewModelScope), which is
+     * where CookieManager belongs.
+     */
+    private fun expireWebAuthCookies() {
+        try {
+            val cm = CookieManager.getInstance()
+            val uids = readWebAuthUids()
+            if (uids.isEmpty()) return
+            val hosts = listOf(
+                "https://account.protonvpn.com",
+                "https://account.proton.me",
+                "https://protonvpn.com",
+                "https://proton.me"
+            )
+            for (host in hosts) {
+                for (uid in uids) {
+                    cm.setCookie(
+                        host,
+                        "AUTH-$uid=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+                    )
+                }
+            }
+            cm.flush()
+        } catch (_: Exception) {
+            // Best-effort only.
         }
     }
 
@@ -847,6 +885,8 @@ class ProtonViewModel(
         }
         sb.append("AllowedIPs = 0.0.0.0/0, ::/0\n")
         sb.append("Endpoint = ${server.endpoint}\n")
+        // 1.0.11: keep the tunnel alive through NATs that drop idle UDP.
+        sb.append("PersistentKeepalive = 25\n")
         return sb.toString()
     }
 
