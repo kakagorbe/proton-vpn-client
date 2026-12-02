@@ -38,15 +38,13 @@ import org.json.JSONTokener
  * they are stored exactly like the native SRP login stores them
  * (SecureStore).
  */
-const val WEB_LOGIN_URL = "https://account.proton.me/login"
-
 /**
- * Second login page: Proton VPN's own downloads page (WireGuard
+ * The login page: Proton VPN's own downloads page (WireGuard
  * section). Their free client logs in here, not on the proton.me
  * SPA — this page is much lighter and boots in a WebView where the
- * SPA shell can stay white. Used as the fallback when the proton.me
- * page never shows the form, and as the page the hidden API
- * transport loads.
+ * SPA shell can stay white. 1.0.14 made it the ONLY login page (the
+ * proton.me page is gone, deleted with the old screen); it is also
+ * the page the hidden API transport loads.
  */
 const val WEB_LOGIN_URL_VPN = "https://account.protonvpn.com/downloads#wireguard-configuration"
 
