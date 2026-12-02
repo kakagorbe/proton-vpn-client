@@ -62,6 +62,9 @@ object WireGuardAutoConfig {
             // Proton's own configs route IPv6 too; without ::/0 all IPv6
             // traffic would leak outside the tunnel.
             "AllowedIPs = 0.0.0.0/0, ::/0\n" +
-            "Endpoint = ${server.ip}:51820\n"
+            "Endpoint = ${server.ip}:51820\n" +
+            // 1.0.11: keep the tunnel alive through NATs that drop idle
+            // UDP — their client sets 25 s, same as Proton's own configs.
+            "PersistentKeepalive = 25\n"
     }
 }
