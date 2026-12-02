@@ -773,7 +773,7 @@ class ProtonViewModel(
      * and cookie mode): keep measured pings, persist the list, pick
      * the selected/auto server, update the state.
      */
-    private fun applyServersResult(servers: List<ProtonServer>) {
+    private suspend fun applyServersResult(servers: List<ProtonServer>) {
         val oldPings = _uiState.value.servers
             .mapNotNull { s -> s.pingMs?.let { s.id to it } }.toMap()
         val merged = servers.map { srv ->
